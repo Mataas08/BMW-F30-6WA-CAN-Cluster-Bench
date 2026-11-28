@@ -8,6 +8,12 @@ A CAN-based test-bench project for operating and experimenting with a BMW F30 6W
 
 ---
 
+
+
+https://github.com/user-attachments/assets/ef9146f4-4ba6-4f60-a52a-88b80c21b03d
+
+
+
 ## Contents
 
 - [Project overview](#project-overview)
@@ -98,7 +104,7 @@ This separation makes the CAN logic independent of the desktop interface. The li
 | Serial diagnostics | Read current state, active warning list, transmitted frame count, transmission errors and uptime |
 | Update scheduling | Enable/disable fast and slow periodic CAN frame groups and configure the serial report interval |
 
-The feature list describes what the current firmware exposes. It does not mean that every F30 control unit, drivetrain variant, warning or vehicle function is fully emulated.
+The ture list describes what the current firmware exposes. It does not mean that every F30 control unit, drivetrain variant, warning or vehicle function is fully emulated.
 
 ---
 
@@ -277,6 +283,9 @@ Call `cluster.update()` continuously from `loop()`. The supplied Bridge does not
 ---
 
 ## Feature reference
+
+<img width="1887" height="1152" alt="ff3G4J37" src="https://github.com/user-attachments/assets/b119956e-cac8-4c71-9b09-6d04f841e811" />
+
 
 ### 1. Ignition and startup
 
