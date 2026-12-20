@@ -1,5 +1,7 @@
 # BMW F30 6WA Instrument Cluster Bench
 
+<img width="1451" height="811" alt="image" src="https://github.com/user-attachments/assets/6a731df7-a2ab-4da5-a11c-ba3cbb38bc16" />
+
 **Arduino Nano + MCP2515 + Python desktop app**
 
 Run a BMW F30 **6WA** instrument cluster on your desk. An Arduino library generates the CAN frames the cluster expects: gauges, lamps, Check Control messages, hybrid displays and the clock. A desktop app lets you control everything with a mouse.
