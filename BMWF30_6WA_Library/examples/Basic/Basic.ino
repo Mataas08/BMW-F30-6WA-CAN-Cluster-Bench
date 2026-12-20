@@ -92,8 +92,8 @@ void loop() {
     // Examples of additional library functions:
     // cluster.warnings.setAbsFault(true);       // Missing ABS/DSC frame indicates a module fault after timeout.
     // cluster.warnings.setEpsFault(true);       // Missing EPS frame indicates a steering-assist fault after timeout.
-    // cluster.warnings.setTpmsLamp(true);      // enables the TPMS lamp on the configured byte
-    // cluster.warnings.setTpmsByte(1, 0xA2);
+    // cluster.warnings.setTpmsLamp(true);       // TPMS indicator lamp (no text)
+    // cluster.warnings.starting.ignitionOn(true); // yellow "ignition on" message
     // cluster.warnings.setClearCode586(false);    // Disable periodic clearing of CC 586/585.
     // cluster.warnings.clearAll();       // disable all CC
 

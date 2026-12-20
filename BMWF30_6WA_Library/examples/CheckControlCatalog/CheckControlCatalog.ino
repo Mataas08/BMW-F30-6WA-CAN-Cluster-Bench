@@ -3,8 +3,9 @@
 
   Every warning from the catalog has its own boolean method grouped by area
   (doors, engine, transmission, brakes, tires, electrical, seatBelts, special ...).
-  No numeric Check Control codes are needed. The full list is in the README
-  ("Complete Check Control catalog") and in BMWF30Bench.h.
+  Messages without a named method are switched by number with
+  cluster.warnings.set(code, on), any code 0..1023. The full list is in the
+  README ("Check Control catalog") and in BMWF30Bench.h.
 
   IMPORTANT: call cluster.update() continuously from loop(); do not add delay().
 */
@@ -31,6 +32,9 @@ void loop() {
     cluster.warnings.tires.pressureLossFrontLeft(true);
     cluster.warnings.electrical.batteryDischarged(true);
     cluster.warnings.special.gasAlarm(false);
+    cluster.warnings.starting.ignitionOn(true);   // CC 335 "Ignition on"
+    cluster.warnings.setTpmsLamp(true);           // TPMS lamp only (CC 336)
+    cluster.warnings.set(900, true);              // by number: "Low HV battery charge"
     once = true;
   }
 }

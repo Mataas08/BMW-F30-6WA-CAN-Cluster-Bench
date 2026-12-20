@@ -4,7 +4,6 @@
   by the BMWF30Bench library. This sketch handles serial commands and telemetry.
 
   Hardware: Arduino Nano + MCP2515, CS D10, CAN 500 kbit/s.
-  Buttons to GND: D5 left indicator, D6 right indicator, D7 BC/menu.
   Serial: 115200 baud, newline-delimited JSON commands.
 */
 
@@ -16,7 +15,7 @@ static const uint8_t MCP2515_CS_PIN = 10;
 static const CAN_SPEED BMW_CAN_SPEED = CAN_500KBPS;
 static const CAN_CLOCK BMW_CAN_CLOCK = MCP_8MHZ; // Use MCP_16MHZ if the module has a 16 MHz oscillator.
 static const uint16_t REPORT_DEFAULT_MS = 500;
-#define FW_VERSION "1.4.1"
+#define FW_VERSION "1.6.0"
 
 MCP2515 canController(MCP2515_CS_PIN);
 BMWF30Bench cluster(canController, MCP2515_CS_PIN, BMW_CAN_SPEED, BMW_CAN_CLOCK);
@@ -37,13 +36,8 @@ static long argNum(const char *a, long def = 0) {
 }
 
 static void printActiveCc() {
-  Serial.print(F("CCLIST"));
-  for (uint16_t code = 0; code < 256; ++code) {
-    if (cluster.warnings.isOn((uint8_t)code)) {
-      Serial.print(' ');
-      Serial.print(code);
-    }
-  }
+  Serial.print(F("CCLIST "));
+  cluster.warnings.printActive(Serial);
   Serial.println();
 }
 
@@ -112,8 +106,6 @@ static void printState() {
   Serial.print(F(" abs="));     Serial.print(cluster.warnings.isAbsFaultActive());
   Serial.print(F(" eps="));     Serial.print(cluster.warnings.isEpsFaultActive());
   Serial.print(F(" tpms="));    Serial.print(cluster.warnings.isTpmsLampActive());
-  Serial.print(F(" tpi="));     Serial.print(cluster.warnings.tpmsIndex());
-  Serial.print(F(" tpv="));     Serial.print(cluster.warnings.tpmsValue());
   Serial.print(F(" c586="));    Serial.print(cluster.warnings.is586ClearingActive());
   Serial.print(F(" cc="));      Serial.print(cluster.warnings.activeCount());
   Serial.print(F(" scan="));    Serial.print(cluster.service.scannerMode());
@@ -161,118 +153,6 @@ static void pollClusterEvents() {
   }
 }
 
-// Warning names used by the desktop app ("warning <name> 0/1") and their Check Control codes.
-// Names are stored as one flash string separated by '\0'; WARNING_CODES has the same order.
-static const char WARNING_NAMES[] PROGMEM =
-  "front_left_door_open\0"
-  "front_right_door_open\0"
-  "rear_left_door_open\0"
-  "rear_right_door_open\0"
-  "hood_open\0"
-  "trunk_open\0"
-  "fuel_filler_door_close\0"
-  "front_window_unlocked\0"
-  "check_engine_fault\0"
-  "drivetrain_fault\0"
-  "starter_fault\0"
-  "glow_plugs_preheating_wait\0"
-  "engine_overheating_red\0"
-  "engine_oil_pressure_red\0"
-  "engine_oil_level_low_red\0"
-  "add_engine_oil_yellow\0"
-  "press_brake_to_start_engine\0"
-  "press_start_again_to_start_engine\0"
-  "key_not_recognized\0"
-  "hold_key_at_steering_column\0"
-  "key_left_in_vehicle\0"
-  "steering_lock_fault\0"
-  "press_brake_to_engage_gear\0"
-  "select_park_only_when_stopped\0"
-  "transmission_fault_drive_carefully\0"
-  "gear_indicator_warning\0"
-  "transmission_temperature_high\0"
-  "transmission_temperature_very_high\0"
-  "clutch_temperature_high\0"
-  "dsc_warning\0"
-  "dsc_off\0"
-  "parking_brake_warning_yellow\0"
-  "parking_brake_fault_yellow\0"
-  "parking_brake_warning_red\0"
-  "parking_brake_fault_p\0"
-  "auto_hold_brake_manually_red\0"
-  "secure_vehicle_against_rolling_yellow\0"
-  "secure_vehicle_against_rolling_red\0"
-  "steering_assistance_increased_effort\0"
-  "chassis_fault_yellow\0"
-  "chassis_fault_red\0"
-  "tire_pressure_loss_front_left\0"
-  "tire_pressure_loss_front_right\0"
-  "tire_pressure_loss_rear_left\0"
-  "tire_pressure_loss_rear_right\0"
-  "tire_pressure_loss_all_tires\0"
-  "tpms_monitoring_fault\0"
-  "tpms_reset_in_progress\0"
-  "speed_limiter_red\0"
-  "speed_limiter_yellow\0"
-  "set_speed_exceeded\0"
-  "cruise_control_warning\0"
-  "left_low_beam\0"
-  "right_low_beam\0"
-  "left_high_beam\0"
-  "right_high_beam\0"
-  "position_light\0"
-  "front_fog_light\0"
-  "front_left_turn_signal\0"
-  "front_right_turn_signal\0"
-  "left_tail_light\0"
-  "right_tail_light\0"
-  "left_brake_light\0"
-  "right_brake_light\0"
-  "brake_light_control_fault\0"
-  "rear_left_turn_signal\0"
-  "rear_right_turn_signal\0"
-  "reverse_light\0"
-  "rear_fog_light\0"
-  "position_lights_on_information\0"
-  "tow_bar_electrical_system\0"
-  "trailer_rear_lights\0"
-  "trailer_turn_signals\0"
-  "trailer_brake_lights\0"
-  "trailer_fog_light\0"
-  "trailer_reverse_light\0"
-  "driver_seat_belt_warning\0"
-  "fasten_seat_belts\0"
-  "passenger_safety_system\0"
-  "rear_safety_system\0"
-  "passive_safety_system\0"
-  "airbag_warning_light_no_message\0"
-  "battery_charging_fault\0"
-  "battery_discharged_yellow\0"
-  "electrical_system_fault\0"
-  "high_voltage_insulation_fault\0"
-  "communication_fault\0"
-  "vehicle_service_due\0"
-  "wiper_fault\0"
-  "parking_assist_manual_parking_required\0"
-  "armored_door_or_trunk_open\0"
-  "emergency_exit_fault\0"
-  "fire_suppression_system_fault\0"
-  "gas_alarm_leave_vehicle\0"
-  "safety_systems_fault\0"
-  "panic_alarm_fault\0"
-  "lighting_fault_red\0"
-  "abs_fault\0";
-static const uint8_t WARNING_CODES[] PROGMEM = { 15, 14, 16, 17, 18, 19, 32, 225, 34, 170, 21, 25, 39, 212, 27, 28, 40, 206, 38, 217, 209, 186, 250, 174, 173, 185, 103, 104, 105, 215, 36, 24, 240, 71, 210, 201, 175, 203, 70, 10, 11, 139, 143, 141, 140, 147, 149, 192, 2, 3, 78, 85, 120, 121, 128, 130, 131, 126, 122, 119, 123, 118, 136, 134, 148, 116, 125, 115, 114, 113, 75, 4, 6, 8, 9, 90, 77, 91, 109, 94, 97, 181, 213, 229, 223, 224, 233, 41, 183, 195, 150, 193, 226, 221, 232, 234, 231, 42 };
-
-static int warningCode(const char *name) {
-  const char *p = WARNING_NAMES;
-  for (uint8_t i = 0; i < sizeof(WARNING_CODES); ++i) {
-    if (!strcmp_P(name, p)) return pgm_read_byte(&WARNING_CODES[i]);
-    p += strlen_P(p) + 1;
-  }
-  return -1;
-}
-
 static void printHelp() {
   Serial.println(F(
     "# --- POWERTRAIN ---\n"
@@ -289,8 +169,8 @@ static void printHelp() {
     "# --- IGNITION ---\n"
     "# ign 0/1 | cycle [ms]\n"
     "# --- WARNINGS ---\n"
-    "# warning NAME 0/1 | ccoff | cclist | door fl/fr/rl/rr/hood/trunk/all 0/1\n"
-    "# abs 0/1 | eps 0/1 | tpms 0/1 | tpmsset BYTE VALUE | c586 0/1\n"
+    "# cc CODE 0/1 (0..1023) | ccoff | cclist | door fl/fr/rl/rr/hood/trunk/all 0/1\n"
+    "# abs 0/1 | eps 0/1 | tpms 0/1 | c586 0/1\n"
     "# belt rl/rm/rr 0/1 | belts L M R (1=fastened) | belts hide\n"
     "# --- CLOCK ---\n"
     "# clock YYYY-MM-DD HH:MM[:SS] | timefmt 12/24/keep\n"
@@ -412,14 +292,9 @@ static void handleCommand(char *s) {
   else if (IS("cycle")) cluster.ignition.cycle((uint16_t)argNum(a1, 3000));
 
   // Warning command: "warning <name> 0/1". The desktop app sends a stable English name, not a numeric Check Control code.
-  else if (IS("warning") && a1 && a2) {
-    const int code = warningCode(a1);
-    if (code < 0) ok = false;
-    else cluster.warnings.set((uint8_t)code, argOnOff(a2));
-  }
 
   // WARNINGS
-  else if (IS("cc") && a1) cluster.warnings.set((uint8_t)argNum(a1), a2 ? argOnOff(a2) : true);
+  else if (IS("cc") && a1) cluster.warnings.set((uint16_t)argNum(a1), a2 ? argOnOff(a2) : true);
   else if (IS("ccoff")) cluster.warnings.clearAll();
   else if (IS("cclist")) printActiveCc();
   else if (IS("door") && a1) {
@@ -461,7 +336,6 @@ static void handleCommand(char *s) {
   else if (IS("abs")) cluster.warnings.setAbsFault(argOnOff(a1));
   else if (IS("eps")) cluster.warnings.setEpsFault(argOnOff(a1));
   else if (IS("tpms")) cluster.warnings.setTpmsLamp(argOnOff(a1));
-  else if (IS("tpmsset") && a2) cluster.warnings.setTpmsByte((uint8_t)argNum(a1), (uint8_t)argNum(a2));
   else if (IS("c586")) cluster.warnings.setClearCode586(argOnOff(a1));
 
   // BC / SERVICE
@@ -494,7 +368,7 @@ static void handleCommand(char *s) {
   Serial.print(ok ? F("OK ") : F("ERR "));
   Serial.println(name);
 
-  if (ok && (IS("cc") || IS("ccoff") || IS("door") || IS("warning") || IS("defaults"))) printActiveCc();
+  if (ok && (IS("cc") || IS("ccoff") || IS("door") || IS("defaults"))) printActiveCc();
 }
 
 // Decode the JSON transport envelope: {"type":"command","payload":"..."}.
@@ -621,10 +495,13 @@ void setup() {
     Serial.println(F("Check CS=D10, power, SPI wiring, and MCP2515 oscillator."));
     while (true) { }
   }
+  // Optional BC (on-board computer) button: D7 -> push button -> GND.
+  // Internal pull-up, so a free pin does nothing.
+  cluster.attachMenuButton(7);
 
   Serial.print(F("HELLO BMWF30-6WA "));
   Serial.println(F(FW_VERSION));
-  Serial.println(F("# Buttons: D5 left turn signal, D6 right turn signal, D7 BC. Type 'help'."));
+  Serial.println(F("# Type 'help'."));
   Serial.println(F("# Startup: physical cluster boot wait, then gauge calibration."));
   Serial.println(F("# Serial protocol: JSON {\"type\":\"command\",\"name\":\"rpm\",\"args\":[\"2500\"]}"));
   Serial.println(F("BUSY STARTUP"));

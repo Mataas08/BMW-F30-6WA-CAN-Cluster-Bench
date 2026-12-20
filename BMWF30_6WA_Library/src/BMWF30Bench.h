@@ -6,8 +6,8 @@
   Check Control messages, and hardware-button handling.
 
   Hardware: Arduino Nano + MCP2515, CS on D10, CAN at 500 kbit/s.
-  Buttons use INPUT_PULLUP and connect to GND: D5 left indicator,
-  D6 right indicator, D7 BC/menu.
+  No buttons are needed. Optional BC/menu button: attachMenuButton(pin),
+  wired from the pin to GND (INPUT_PULLUP).
 
   Public modules: ignition, powertrain, lights, gauges, fuel, warnings,
   onBoardComputer, clock, and service.
@@ -47,6 +47,7 @@ namespace CC {
     constexpr uint8_t KEY_AT_STEERING_COLUMN    = 217;
     constexpr uint8_t KEY_LEFT_IN_VEHICLE   = 209;
     constexpr uint8_t STEERING_LOCK_FAULT    = 186;
+    constexpr uint16_t IGNITION_ON           = 335; // yellow "ignition on" message
   }
   namespace Transmission {
     constexpr uint8_t PRESS_BRAKE_TO_SHIFT = 250;
@@ -82,6 +83,7 @@ namespace CC {
     constexpr uint8_t ALL_TIRES      = 147;
     constexpr uint8_t TPMS_FAULT     = 149;
     constexpr uint8_t TPMS_RESET      = 192;
+    constexpr uint16_t TPMS_LAMP      = 336; // TPMS indicator lamp only, no text (use setTpmsLamp)
   }
   namespace Speed {
     constexpr uint8_t SPEED_LIMITER_RED = 2;
@@ -384,6 +386,7 @@ public:
       void keyAtSteeringColumn(bool on) { k_->set(CC::Starting::KEY_AT_STEERING_COLUMN, on); }
       void keyLeftInVehicle(bool on) { k_->set(CC::Starting::KEY_LEFT_IN_VEHICLE, on); }
       void steeringLockFault(bool on) { k_->set(CC::Starting::STEERING_LOCK_FAULT, on); }
+      void ignitionOn(bool on) { k_->set(CC::Starting::IGNITION_ON, on); }
     private:
       Warnings *k_;
     };
@@ -601,9 +604,10 @@ public:
     ServiceMessages serviceMessages;
     Special special;
 
-    // Low-level access for uncommon codes and testing.
-    void set(uint8_t code, bool on);
-    bool isOn(uint8_t code) const;
+    // Any Check Control code 0..1023 by number (also the ones without a named method).
+    static const uint16_t CC_MAX = 1024;
+    void set(uint16_t code, bool on);
+    bool isOn(uint16_t code) const;
     void clearAll();
     uint8_t activeCount() const;
 
@@ -613,12 +617,10 @@ public:
     bool isAbsFaultActive() const { return absFail_; }
     bool isEpsFaultActive() const { return epsFail_; }
 
-    // TPMS / RDC: byte values remain configurable for experiments.
+    // TPMS indicator lamp (Check Control code 336: lamp only, no text). The state is sent all the
+    // time, so the lamp is actively switched off by default.
     void setTpmsLamp(bool on) { tpmsLamp_ = on; }
-    void setTpmsByte(uint8_t byteIndex, uint8_t value);
     bool isTpmsLampActive() const { return tpmsLamp_; }
-    uint8_t tpmsIndex() const { return tpmsIdx_; }
-    uint8_t tpmsValue() const { return tpmsVal_; }
 
     void setClearCode586(bool on) { clear586_ = on; }
     bool is586ClearingActive() const { return clear586_; }
@@ -627,16 +629,15 @@ public:
   private:
     friend class BMWF30Bench;
     BMWF30Bench *o_;
-    uint8_t on_[32] = {0};
-    struct OffEntry { uint8_t code; uint8_t ticks; };
+    uint8_t on_[CC_MAX / 8] = {0};
+    struct OffEntry { uint16_t code; uint8_t ticks; };
     OffEntry off_[64] = {};
     bool absFail_ = false, epsFail_ = false;
     bool tpmsLamp_ = false;
-    uint8_t tpmsIdx_ = 1, tpmsVal_ = 0xA2;
     bool clear586_ = true;
     bool rearBelt_[3] = { false, false, false };   // left, middle, right: true = fastened
     bool rearBeltHidden_ = false;
-    void queueOff(uint8_t code);
+    void queueOff(uint16_t code);
   };
 
   // ---------------------------------------------------------------- BC
@@ -744,7 +745,7 @@ public:
   // Low-level CAN initialization.
   bool begin();
 
-  // Full cluster startup: CAN, defaults, buttons, RX, and gauge test.
+  // Full cluster startup: CAN, defaults, RX, and gauge test.
   // gaugeStart() starts a non-blocking sequence; call update() continuously from loop().
   bool clusterStart(bool ignitionOn = true);
   bool gaugeStart(uint16_t sweepStepMs = 100);
@@ -777,10 +778,8 @@ public:
   };
   bool popEvent(Event &event);
 
-  // hardware buttons (INPUT_PULLUP, active LOW to GND)
-  void attachMenuButton(uint8_t pin = 7, uint16_t debounceMs = 35);        // BC
-  void attachIndicatorButtons(uint8_t leftPin = 5, uint8_t rightPin = 6,
-                              uint16_t debounceMs = 35);
+  // Optional hardware BC/menu button (INPUT_PULLUP, active LOW to GND). Not attached by default.
+  void attachMenuButton(uint8_t pin = 7, uint16_t debounceMs = 35);
 
   // CAN update intervals (50 / 250 ms)
   void setPeriods(uint16_t fastMs, uint16_t slowMs) { fastMs_ = max((uint16_t)1, fastMs); slowMs_ = max((uint16_t)1, slowMs); }
@@ -842,7 +841,7 @@ private:
     bool raw = false, stable = false;
     unsigned long lastChange = 0;
   };
-  Button btnMenu_, btnLeft_, btnRight_;
+  Button btnMenu_;
   bool pollButton(Button &b, unsigned long now); // true when a stable press is detected
 
   static uint8_t crc8(const uint8_t *data, uint8_t len, uint8_t finalXor);

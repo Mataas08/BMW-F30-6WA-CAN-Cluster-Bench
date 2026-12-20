@@ -10,7 +10,7 @@ static const uint8_t ALWAYS_CLEAR[] PROGMEM = {
   139, 140, 141, 143, 147, 149
 };
 
-// Baseline RDC 0x369 frame without warning flags (bytes 1..3).
+// Baseline RDC 0x369 frame (bytes 1..3). The 6WA test cluster ignores it for the TPMS lamp.
 static const uint8_t RDC_BASE[3] = { 0x80, 0xA0, 0xA0 };
 
 static inline bool due(unsigned long now, unsigned long t) { return (long)(now - t) >= 0; }
@@ -116,54 +116,50 @@ void BMWF30Bench::Fuel::quickUpdate() {
 // =====================================================================================
 //  Warnings
 // =====================================================================================
-void BMWF30Bench::Warnings::set(uint8_t code, bool on) {
-  const uint8_t byte_ = code >> 3, bit = 1 << (code & 7);
+void BMWF30Bench::Warnings::set(uint16_t code, bool on) {
+  if (code >= CC_MAX) return;
+  const uint8_t bit = (uint8_t)(1U << (code & 7));
   if (on) {
-    on_[byte_] |= bit;
+    on_[code >> 3] |= bit;
     for (auto &e : off_) if (e.ticks && e.code == code) e.ticks = 0;
   } else {
-    on_[byte_] &= (uint8_t)~bit;
+    on_[code >> 3] &= (uint8_t)~bit;
     // Always queue an explicit OFF state. The physical cluster may still hold
     // a previously received warning even after Arduino has rebooted.
     queueOff(code);
   }
 }
 
-bool BMWF30Bench::Warnings::isOn(uint8_t code) const {
-  return on_[code >> 3] & (1 << (code & 7));
+bool BMWF30Bench::Warnings::isOn(uint16_t code) const {
+  return code < CC_MAX && (on_[code >> 3] & (1U << (code & 7)));
 }
 
-void BMWF30Bench::Warnings::queueOff(uint8_t code) {
+void BMWF30Bench::Warnings::queueOff(uint16_t code) {
   for (auto &e : off_) if (e.ticks && e.code == code) { e.ticks = 255; return; }
   for (auto &e : off_) if (!e.ticks) { e.code = code; e.ticks = 255; return; }
   o_->sendCheckControl(code, false);   // If the queue is full, send the clear command immediately.
 }
 
 void BMWF30Bench::Warnings::clearAll() {
-  for (uint16_t c = 0; c < 256; ++c) if (isOn((uint8_t)c)) set((uint8_t)c, false);
+  for (uint16_t c = 0; c < CC_MAX; ++c) if (isOn(c)) set(c, false);
 }
 
 uint8_t BMWF30Bench::Warnings::activeCount() const {
   uint8_t n = 0;
-  for (uint16_t c = 0; c < 256; ++c) if (isOn((uint8_t)c)) ++n;
+  for (uint16_t c = 0; c < CC_MAX; ++c) if (isOn(c)) ++n;
   return n;
 }
 
 void BMWF30Bench::Warnings::printActive(Stream &s) const {
   bool first = true;
-  for (uint16_t c = 0; c < 256; ++c) {
-    if (!isOn((uint8_t)c)) continue;
+  for (uint16_t c = 0; c < CC_MAX; ++c) {
+    if (!isOn(c)) continue;
     if (!first) s.print(' ');
     s.print(c);
     first = false;
   }
 }
 
-
-void BMWF30Bench::Warnings::setTpmsByte(uint8_t byteIndex, uint8_t value) {
-  tpmsIdx_ = (uint8_t)constrain(byteIndex, 1, 3);
-  tpmsVal_ = value;
-}
 
 // ------ Doors
 void BMWF30Bench::Warnings::Doors::open(Door d, bool open) {
@@ -364,8 +360,6 @@ bool BMWF30Bench::clusterStart(bool ignitionOn) {
   setPeriods(50, 250);
   setFastUpdates(true);
   setSlowUpdates(true);
-  attachMenuButton(7);
-  attachIndicatorButtons(5, 6);
   setDefaults();
   ignition.set(ignitionOn);
   service.monitorRx(true);
@@ -464,18 +458,6 @@ void BMWF30Bench::attachMenuButton(uint8_t pin, uint16_t debounceMs) {
   btnMenu_.enabled = true;
 }
 
-void BMWF30Bench::attachIndicatorButtons(uint8_t leftPin, uint8_t rightPin, uint16_t debounceMs) {
-  pinMode(leftPin, INPUT_PULLUP);
-  pinMode(rightPin, INPUT_PULLUP);
-  btnLeft_.pin = leftPin;   btnLeft_.debounce = debounceMs;
-  btnRight_.pin = rightPin; btnRight_.debounce = debounceMs;
-  btnLeft_.raw = btnLeft_.stable = digitalRead(leftPin) == LOW;
-  btnRight_.raw = btnRight_.stable = digitalRead(rightPin) == LOW;
-  btnLeft_.lastChange = btnRight_.lastChange = millis();
-  btnLeft_.enabled = btnRight_.enabled = true;
-  lights.setTurnSignals(false, false);
-}
-
 // ------------------------------------------------------------------ Low-level helpers
 uint8_t BMWF30Bench::crc8(const uint8_t *data, uint8_t len, uint8_t finalXor) {
   uint8_t crc = 0xFF;
@@ -522,16 +504,8 @@ void BMWF30Bench::update() {
   if (!initialized_) return;
   const unsigned long now = millis();
 
-  // Buttons: D7 = BC, D5/D6 = turn signals (toggle; activating one disables the other).
+  // Optional BC button (only when attachMenuButton() was called).
   if (pollButton(btnMenu_, now)) onBoardComputer.press();
-  if (pollButton(btnLeft_, now)) {        // Left: pressing again turns it off.
-    const bool onlyLeft = lights.left() && !lights.right();
-    lights.setTurnSignals(!onlyLeft, false);
-  }
-  if (pollButton(btnRight_, now)) {       // Right: pressing again turns it off.
-    const bool onlyRight = lights.right() && !lights.left();
-    lights.setTurnSignals(false, !onlyRight);
-  }
 
   // End of the ignition cycle.
   if (ignition.offActive_ && due(now, ignition.offUntil_)) {
@@ -617,6 +591,12 @@ void BMWF30Bench::sendFastFrames() {
   { uint8_t r[7] = { (uint8_t)(0x80 | c), (uint8_t)(ignition.sentAsOn() ? 0x8A : 0x08),
                      0xDD, 0xF1, 0x01, 0x30, 0x06 };
     sendCrcFrame(0x12F, r, 7, 0x44); }
+
+  // 0x21A lights (fast frame so the lamps follow quick toggles): bit1 highBeam, bit2 lowBeam, bit5 front fog, bit6 rear fog.
+  { const uint8_t st = (uint8_t)((lights.highBeam_ << 1) | (lights.lowBeam_ << 2) |
+                                 (lights.frontFogLights_ << 5) | (lights.rearFogLight_ << 6));
+    const uint8_t d[3] = { st, 0xC0, 0xF7 };
+    sendFrame(0x21A, d, 3); }
 
   // 0x349 fuel — CarCluster sendFuel (isCarMini=false): [hi, lo, hi, lo, 0]
   { const uint8_t l = fuel.rawMode_ ? fuel.rawL_ : fuel.raw();
@@ -731,9 +711,8 @@ void BMWF30Bench::sendFastFrames() {
   { const uint8_t d[8] = { 0x01, (uint8_t)(0xF0 | c), 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
     sendFrame(0x368, d, 8); }
 
-  // 0x369 RDC/TPMS — bytes 1..3 (TPMS lamp and RDC scanner).
+  // 0x369 RDC/TPMS — bytes 1..3 (baseline; the RDC scanner can override one byte).
   { uint8_t r[4] = { (uint8_t)(0xF0 | c), RDC_BASE[0], RDC_BASE[1], RDC_BASE[2] };
-    if (warnings.tpmsLamp_) r[warnings.tpmsIdx_] = warnings.tpmsVal_;
     if (service.mode_ == 2) r[service.idx_] = (uint8_t)service.val_;
     sendCrcFrame(0x369, r, 4, 0xC5); }
 
@@ -765,12 +744,6 @@ void BMWF30Bench::sendFastFrames() {
 void BMWF30Bench::sendSlowFrames() {
   const uint8_t c = cnt_ & 0x0F;
 
-  // 0x21A lights: bit1 highBeam, bit2 lowBeam, bit5 front fog, bit6 rear fog.
-  { const uint8_t st = (uint8_t)((lights.highBeam_ << 1) | (lights.lowBeam_ << 2) |
-                                 (lights.frontFogLights_ << 5) | (lights.rearFogLight_ << 6));
-    const uint8_t d[3] = { st, 0xC0, 0xF7 };
-    sendFrame(0x21A, d, 3); }
-
   // 0x1F6 turn signals (both enabled = hazard lights).
   { const uint8_t b = (!lights.leftSignal_ && !lights.rightSignal_)
         ? 0x80 : (uint8_t)(0x81 | (lights.leftSignal_ << 4) | (lights.rightSignal_ << 5));
@@ -800,19 +773,19 @@ void BMWF30Bench::sendSlowFrames() {
 void BMWF30Bench::sendCheckControlFrames() {
   // Re-send every active warning and every explicitly cleared warning on each
   // slow update. This makes the requested state persistent on the physical cluster.
-  uint8_t sent[32] = {0};
-  auto mark = [&](uint8_t code) { sent[code >> 3] |= (uint8_t)(1U << (code & 7)); };
-  auto was  = [&](uint8_t code) { return (sent[code >> 3] & (uint8_t)(1U << (code & 7))) != 0; };
+  uint8_t sent[Warnings::CC_MAX / 8] = {0};
+  auto mark = [&](uint16_t code) { if (code < Warnings::CC_MAX) sent[code >> 3] |= (uint8_t)(1U << (code & 7)); };
+  auto was  = [&](uint16_t code) { return code < Warnings::CC_MAX && (sent[code >> 3] & (uint8_t)(1U << (code & 7))) != 0; };
 
   if (service.mode_ == 1 && service.val_) {
     sendCheckControl(service.val_, true);
-    if (service.val_ < 256) mark((uint8_t)service.val_);
+    mark(service.val_);
   }
 
-  for (uint16_t code = 0; code < 256; ++code) {
-    if (warnings.isOn((uint8_t)code) && !was((uint8_t)code)) {
+  for (uint16_t code = 0; code < Warnings::CC_MAX; ++code) {
+    if (warnings.isOn(code) && !was(code)) {
       sendCheckControl(code, true);
-      mark((uint8_t)code);
+      mark(code);
     }
   }
 
@@ -823,6 +796,12 @@ void BMWF30Bench::sendCheckControlFrames() {
       sendCheckControl(code, false);
       mark(code);
     }
+  }
+
+  // TPMS lamp (CC 336, lamp only): its state is sent on every slow tick.
+  if (!was(CC::Tires::TPMS_LAMP)) {
+    sendCheckControl(CC::Tires::TPMS_LAMP, warnings.tpmsLamp_);
+    mark(CC::Tires::TPMS_LAMP);
   }
 
   // User-cleared codes remain queued and are re-sent on every slow tick.
