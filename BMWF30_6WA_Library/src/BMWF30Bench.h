@@ -10,7 +10,7 @@
   D6 right indicator, D7 BC/menu.
 
   Public modules: ignition, powertrain, lights, gauges, fuel, warnings,
-  onBoardComputer, and service.
+  onBoardComputer, clock, and service.
 */
 
 #include <Arduino.h>
@@ -167,6 +167,12 @@ public:
   };
   enum FuelMap : uint8_t { FUEL_MAP_CORRECTION = 0, FUEL_MAP_STOCK = 1 };
   enum Language : uint8_t { LANGUAGE_GERMAN = 1, LANGUAGE_ENGLISH = 2, LANGUAGE_POLISH = 18 };
+  // Cruise control display (0x289).
+  enum CruiseMode : uint8_t { CRUISE_OFF = 0, CRUISE_ON = 1, CRUISE_LIMITER = 2 };
+  // Hybrid (330e) eDrive mode shown by the cluster (0x308 byte 3).
+  enum EDriveMode : uint8_t { EDRIVE_AUTO = 0, EDRIVE_MAX = 1, EDRIVE_SAVE = 2 };
+  // Clock format requested from the cluster (0x291 byte 1, bits 2-3).
+  enum TimeFormat : uint8_t { TIME_FORMAT_KEEP = 0, TIME_FORMAT_12H = 1, TIME_FORMAT_24H = 2 };
 
   // ---------------------------------------------------------------- Ignition
   class Ignition {
@@ -193,6 +199,30 @@ public:
     void setDriveMode(DriveMode m);
     void setParkingBrake(bool on);
     void setCruiseControl(bool on, uint8_t kmh = 80);
+    // Speed limiter: the cluster shows "LIMIT" and the set speed; blink = flashing LIMIT.
+    void setSpeedLimiter(bool on, uint8_t kmh = 50, bool blink = false);
+    // How long the set-speed number stays on the display after a change
+    // (0 = only the mark on the speedometer, 0xFFFF = always). Default 3000 ms.
+    void setSetSpeedDisplayTime(uint16_t ms) { numberMs_ = ms; touchCruise(); }
+    // Hybrid / start-stop indicators.
+    void setEDriveMode(EDriveMode m) { edrive_ = m; }
+    void setStartStopOff(bool on) { startStopOff_ = on; }     // "A OFF" lamp (auto start-stop deactivated)
+    void setEPowerMessage(bool on) { ePower_ = on; }          // "ePower" message
+    // Hybrid high-voltage battery (330e, frame 0x3AD): level in the on-board computer (0..100 %)
+    // and the CHARGE bars of the power meter (0..3).
+    void setBatteryLevel(uint8_t percent) { battery_ = percent > 100 ? 100 : percent; }
+    void setChargeBars(uint8_t bars);
+    // The cluster refreshes the CHARGE bars only when the RPM value changes. When enabled (default),
+    // every bars change shifts the RPM by 10 rpm (barely visible) to force a refresh. Disable it
+    // when the RPM changes anyway (e.g. driven by a game/simulator) to keep the needle perfectly still.
+    // Below 100 rpm no nudge is applied (RPM stays a hard 0), so the bars refresh only above 100 rpm.
+    void setChargeBarsRpmNudge(bool on) { barsNudge_ = on; if (!on) nudge_ = false; }
+    // Charging screen (330e, frame 0x3B4): true = full charging screen (date, time, plug icon,
+    // charge gauge). The cluster latches the screen, so false sends "hide" for 5 s (the gauge is
+    // shown briefly and fades out), then "not plugged in". The frame is sent all the time: while it
+    // reports a plugged-in car (or is missing) the cluster blocks the driving displays (battery
+    // level, CHARGE bars) and shows CC 586. Default false (not plugged in).
+    void setChargingScreen(bool on);
     void freezeTrip(bool on);
     void resetTrip();
     uint16_t rpm() const { return rpm_; }
@@ -200,8 +230,19 @@ public:
     Gear gear() const { return gear_; }
     DriveMode driveMode() const { return mode_; }
     bool parkingBrake() const { return handbrake_; }
-    bool cruiseControl() const { return cruiseOn_; }
+    bool cruiseControl() const { return cruiseMode_ == CRUISE_ON; }
+    bool speedLimiter() const { return cruiseMode_ == CRUISE_LIMITER; }
+    bool speedLimiterBlink() const { return limiterBlink_; }
+    CruiseMode cruiseMode() const { return cruiseMode_; }
     uint8_t cruiseSpeed() const { return cruiseKmh_; }
+    uint16_t setSpeedDisplayTime() const { return numberMs_; }
+    EDriveMode eDriveMode() const { return edrive_; }
+    bool startStopOff() const { return startStopOff_; }
+    bool ePowerMessage() const { return ePower_; }
+    uint8_t batteryLevel() const { return battery_; }
+    uint8_t chargeBars() const { return bars_; }
+    bool chargeBarsRpmNudge() const { return barsNudge_; }
+    bool chargingScreen() const { return chargeScreen_; }
     bool tripFrozen() const { return freezeTrip_; }
   private:
     friend class BMWF30Bench;
@@ -210,8 +251,18 @@ public:
     Gear gear_ = GEAR_D;
     DriveMode mode_ = DRIVE_COMFORT;
     bool handbrake_ = false;
-    bool cruiseOn_ = false;
+    CruiseMode cruiseMode_ = CRUISE_OFF;
+    bool limiterBlink_ = false;
     uint8_t cruiseKmh_ = 80;
+    uint16_t numberMs_ = 3000;
+    unsigned long numberUntil_ = 0;
+    EDriveMode edrive_ = EDRIVE_AUTO;
+    bool startStopOff_ = false, ePower_ = false;
+    uint8_t battery_ = 80, bars_ = 0;
+    bool barsNudge_ = true, nudge_ = false;
+    bool chargeScreen_ = false, chargeHide_ = false;
+    unsigned long chargeHideAt_ = 0;
+    void touchCruise() { numberUntil_ = millis() + numberMs_; }
     bool freezeTrip_ = false;
     bool resetTrip_ = false;
   };
@@ -228,6 +279,8 @@ public:
     void setLeftTurnSignal(bool on) { leftSignal_ = on; }
     void setRightTurnSignal(bool on) { rightSignal_ = on; }
     void setBacklight(int pct)    { backlight_ = (uint8_t)constrain(pct, 0, 100); }
+    void setHighBeamAssistant(bool on) { fla_ = on; }   // "auto high beam" (FLA) icon, 0x36A
+    bool highBeamAssistant() const { return fla_; }
     bool left() const { return leftSignal_; }
     bool right() const { return rightSignal_; }
     bool lowBeam() const { return lowBeam_; }
@@ -240,6 +293,7 @@ public:
     bool lowBeam_ = true, highBeam_ = false, frontFogLights_ = false, rearFogLight_ = false;
     bool leftSignal_ = false, rightSignal_ = false;
     uint8_t backlight_ = 80;
+    bool fla_ = false;
   };
 
   // ---------------------------------------------------------------- Gauges
@@ -454,6 +508,25 @@ public:
       void rear(bool on) { k_->set(CC::SeatBelts::REAR, on); }
       void passiveSafety(bool on) { k_->set(CC::SeatBelts::PASSIVE_SAFETY, on); }
       void airbag(bool on) { k_->set(CC::SeatBelts::AIRBAG, on); }
+
+      // Rear seat-belt icons (3 seats) in the cluster display, sent in 0x297.
+      // true = fastened (green), false = unfastened (red). The cluster shows the
+      // icons for a while after a state change and then hides them by itself.
+      enum RearSeat : uint8_t { REAR_LEFT = 0, REAR_MIDDLE = 1, REAR_RIGHT = 2 };
+      void rearLeft(bool fastened) { setRearSeat(REAR_LEFT, fastened); }
+      void rearMiddle(bool fastened) { setRearSeat(REAR_MIDDLE, fastened); }
+      void rearRight(bool fastened) { setRearSeat(REAR_RIGHT, fastened); }
+      void setRear(bool left, bool middle, bool right) {
+        setRearSeat(REAR_LEFT, left); setRearSeat(REAR_MIDDLE, middle); setRearSeat(REAR_RIGHT, right);
+      }
+      void setRearSeat(uint8_t seat, bool fastened) {
+        if (seat < 3) { k_->rearBelt_[seat] = fastened; k_->rearBeltHidden_ = false; }
+      }
+      // Sends "no status" for all rear seats: no rear icons are shown.
+      // (The cluster cannot hide a single seat - a seat without status is drawn red.)
+      void hideRear() { k_->rearBeltHidden_ = true; }
+      bool isRearFastened(uint8_t seat) const { return seat < 3 && k_->rearBelt_[seat]; }
+      bool isRearHidden() const { return k_->rearBeltHidden_; }
     private:
       Warnings *k_;
     };
@@ -561,6 +634,8 @@ public:
     bool tpmsLamp_ = false;
     uint8_t tpmsIdx_ = 1, tpmsVal_ = 0xA2;
     bool clear586_ = true;
+    bool rearBelt_[3] = { false, false, false };   // left, middle, right: true = fastened
+    bool rearBeltHidden_ = false;
     void queueOff(uint8_t code);
   };
 
@@ -594,6 +669,44 @@ public:
     bool manualReleasePending_ = false;
     uint8_t step_ = 0, steps_ = 0, pressSteps_ = 0;
     unsigned long next_ = 0, lastTrigger_ = 0;
+  };
+
+  // ---------------------------------------------------------------- Clock (date / time)
+  // Date and time are written into the cluster with UDS WriteDataByIdentifier 0xD113
+  // (diagnostic address 0x86). The cluster keeps the time after ignition off and
+  // broadcasts it in 0x2F8, which is decoded here.
+  class Clock {
+  public:
+    explicit Clock(BMWF30Bench *o) : o_(o) {}
+    // Returns false if a previous write is still in progress or the values are invalid.
+    bool setDateTime(uint16_t year, uint8_t month, uint8_t day,
+                     uint8_t hour, uint8_t minute, uint8_t second = 0);
+    void setTimeFormat(TimeFormat f) { format_ = f; }
+    TimeFormat timeFormat() const { return format_; }
+    bool busy() const { return state_ != 0; }
+    // Result of the last write: 0 none, 1 OK, 2 rejected (see lastError()), 3 no answer.
+    uint8_t lastResult() const { return result_; }
+    uint8_t lastError() const { return nrc_; }
+    // Time reported by the cluster (0x2F8); valid() is false until it has been set.
+    bool valid() const { return valid_; }
+    uint8_t hour() const { return h_; }
+    uint8_t minute() const { return mi_; }
+    uint8_t second() const { return s_; }
+    uint8_t day() const { return d_; }
+    uint8_t month() const { return mo_; }
+    uint16_t year() const { return y_; }
+  private:
+    friend class BMWF30Bench;
+    BMWF30Bench *o_;
+    TimeFormat format_ = TIME_FORMAT_24H;
+    uint8_t state_ = 0;            // 0 idle, 1 waiting for flow control, 2 waiting for response
+    uint8_t cf_[8] = {0};
+    unsigned long deadline_ = 0;
+    uint8_t result_ = 0, nrc_ = 0;
+    bool valid_ = false;
+    uint8_t h_ = 0, mi_ = 0, s_ = 0, d_ = 0, mo_ = 0;
+    uint16_t y_ = 0;
+    void finish(uint8_t result, uint8_t nrc);
   };
 
   // ---------------------------------------------------------------- Service
@@ -654,7 +767,8 @@ public:
   // Events for the application layer (for example, the Serial/Python bridge).
   enum EventType : uint8_t {
     EVENT_BC, EVENT_IGN_ON, EVENT_SCAN_CC, EVENT_SCAN_RDC,
-    EVENT_SCAN_PAUSE, EVENT_SCAN_STOP, EVENT_CC
+    EVENT_SCAN_PAUSE, EVENT_SCAN_STOP, EVENT_CC,
+    EVENT_CLOCK_OK, EVENT_CLOCK_FAIL      // date/time write finished (FAIL value = NRC, 0 = no answer)
   };
   struct Event {
     EventType type;
@@ -681,6 +795,7 @@ public:
   Fuel    fuel;
   Warnings warnings;
   OnBoardComputer        onBoardComputer;
+  Clock      clock;
   Service    service;
 
   // statistics

@@ -2,6 +2,7 @@
   BMW F30 6WA — extended library example.
   All Check Control warnings can be enabled or disabled using boolean methods.
   This example does not require the desktop application. The serial bridge is a separate sketch.
+  Focused examples: CruiseControl, SeatBelts, Hybrid, CheckControlCatalog, Showcase.
 
   IMPORTANT: call cluster.update() continuously from loop(); do not add delay().
 */
@@ -69,6 +70,24 @@ void loop() {
     cluster.warnings.brakes.dsc(false);
     cluster.warnings.tires.pressureLossFrontLeft(false);
     cluster.warnings.seatBelts.driver(true);
+    cluster.warnings.seatBelts.setRear(false, true, true);  // rear L red, middle + right green
+
+    // Cruise control / speed limiter (the set speed is shown on the display for 3 s after a change).
+    // cluster.powertrain.setCruiseControl(true, 110);
+    // cluster.powertrain.setSpeedLimiter(true, 50);         // "LIMIT" 50
+    // cluster.powertrain.setSpeedLimiter(true, 50, true);   // flashing "LIMIT"
+    // cluster.powertrain.setSetSpeedDisplayTime(0xFFFF);    // keep the set-speed number on screen
+
+    // Hybrid (330e cluster) and start-stop indicators.
+    // cluster.powertrain.setEDriveMode(BMWF30Bench::EDRIVE_SAVE);  // AUTO / MAX / SAVE
+    // cluster.powertrain.setStartStopOff(true);                    // "A OFF" lamp
+    // cluster.powertrain.setBatteryLevel(65);                      // hybrid battery 65 % in the BC
+    // cluster.powertrain.setChargeBars(2);                         // CHARGE bars 0..3
+    // cluster.lights.setHighBeamAssistant(true);                   // auto high beam icon
+
+    // Clock: written into the cluster once, kept after ignition off.
+    // cluster.clock.setDateTime(2026, 12, 18, 20, 15, 0);
+    // cluster.clock.setTimeFormat(BMWF30Bench::TIME_FORMAT_24H);
 
     // Examples of additional library functions:
     // cluster.warnings.setAbsFault(true);       // Missing ABS/DSC frame indicates a module fault after timeout.

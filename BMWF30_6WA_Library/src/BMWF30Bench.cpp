@@ -42,13 +42,36 @@ bool BMWF30Bench::Ignition::sentAsOn() const {
 //  Powertrain
 // =====================================================================================
 void BMWF30Bench::Powertrain::setRpm(int rpm)          { rpm_ = (uint16_t)constrain(rpm, 0, 7000); }
+void BMWF30Bench::Powertrain::setChargingScreen(bool on) {
+  if (!on && chargeScreen_) { chargeHide_ = true; chargeHideAt_ = millis(); }   // start the hide sequence
+  if (on) chargeHide_ = false;
+  chargeScreen_ = on;
+}
+
+void BMWF30Bench::Powertrain::setChargeBars(uint8_t bars) {
+  if (bars > 3) bars = 3;
+  if (bars != bars_ && barsNudge_) nudge_ = !nudge_;   // force the cluster to redraw the bars
+  bars_ = bars;
+}
 void BMWF30Bench::Powertrain::setSpeed(int kmh)     { speed_ = (uint16_t)constrain(kmh, 0, 260); }
 void BMWF30Bench::Powertrain::setGear(Gear g)          { gear_ = g; }
 void BMWF30Bench::Powertrain::setDriveMode(DriveMode m){ mode_ = m; }
 void BMWF30Bench::Powertrain::setParkingBrake(bool on){ handbrake_ = on; }
 void BMWF30Bench::Powertrain::setCruiseControl(bool on, uint8_t kmh) {
-  cruiseOn_ = on;
-  cruiseKmh_ = (uint8_t)constrain(kmh, 30, 210);
+  const CruiseMode m = on ? CRUISE_ON : (cruiseMode_ == CRUISE_ON ? CRUISE_OFF : cruiseMode_);
+  const uint8_t k = (uint8_t)constrain(kmh, 30, 250);
+  if (m != cruiseMode_ || (on && k != cruiseKmh_)) touchCruise();
+  cruiseMode_ = m;
+  if (on) cruiseKmh_ = k;
+}
+
+void BMWF30Bench::Powertrain::setSpeedLimiter(bool on, uint8_t kmh, bool blink) {
+  const CruiseMode m = on ? CRUISE_LIMITER : (cruiseMode_ == CRUISE_LIMITER ? CRUISE_OFF : cruiseMode_);
+  const uint8_t k = (uint8_t)constrain(kmh, 30, 250);
+  if (m != cruiseMode_ || (on && k != cruiseKmh_)) touchCruise();
+  cruiseMode_ = m;
+  limiterBlink_ = on && blink;
+  if (on) cruiseKmh_ = k;
 }
 void BMWF30Bench::Powertrain::freezeTrip(bool on)      { freezeTrip_ = on; }
 void BMWF30Bench::Powertrain::resetTrip()              { resetTrip_ = true; }
@@ -57,7 +80,7 @@ void BMWF30Bench::Powertrain::resetTrip()              { resetTrip_ = true; }
 //  Fuel
 // =====================================================================================
 uint8_t BMWF30Bench::Fuel::mapPercent(uint8_t pct, FuelMap m) {
-  int p = constrain((int)pct, 0, 100);
+  int p = pct > 100 ? 100 : pct;
   int raw;
   if (m == FUEL_MAP_STOCK) {           // CarCluster: 0->37, 50->18, 100->4
     raw = (p <= 50) ? interp(p, 0, 50, 37, 18) : interp(p, 50, 100, 18, 4);
@@ -163,6 +186,36 @@ void BMWF30Bench::Warnings::Doors::setAllOpenings(bool isOpen) {
 }
 
 // =====================================================================================
+//  Clock — UDS 2E D1 13 hh mm ss DD MM YYhi YYlo 00 to the cluster (address 0x86)
+// =====================================================================================
+static const uint8_t KOMBI_DIAG = 0x86;
+
+bool BMWF30Bench::Clock::setDateTime(uint16_t year, uint8_t month, uint8_t day,
+                                     uint8_t hour, uint8_t minute, uint8_t second) {
+  if (state_ || !o_->initialized_) return false;
+  if (year < 2000 || year > 2099 || month < 1 || month > 12 || day < 1 || day > 31 ||
+      hour > 23 || minute > 59 || second > 59) return false;
+  // 11-byte request = ISO-TP First Frame + one Consecutive Frame (extended addressing).
+  const uint8_t ff[8] = { KOMBI_DIAG, 0x10, 0x0B, 0x2E, 0xD1, 0x13, hour, minute };
+  const uint8_t cf[8] = { KOMBI_DIAG, 0x21, second, day, month,
+                          (uint8_t)(year >> 8), (uint8_t)year, 0x00 };
+  memcpy(cf_, cf, 8);
+  result_ = 0; nrc_ = 0;
+  state_ = 1;
+  deadline_ = millis() + 1000;
+  o_->sendFrame(0x6F1, ff, 8);
+  return true;
+}
+
+void BMWF30Bench::Clock::finish(uint8_t result, uint8_t nrc) {
+  state_ = 0;
+  result_ = result;
+  nrc_ = nrc;
+  if (result == 1) o_->pushEvent(EVENT_CLOCK_OK);
+  else o_->pushEvent(EVENT_CLOCK_FAIL, nrc);
+}
+
+// =====================================================================================
 //  BC
 // =====================================================================================
 void BMWF30Bench::OnBoardComputer::press() {
@@ -237,9 +290,9 @@ void BMWF30Bench::Service::stop() {
 // =====================================================================================
 //  BMWF30Bench
 // =====================================================================================
-BMWF30Bench::BMWF30Bench(MCP2515 &can, uint8_t csPin, CAN_SPEED speed, CAN_CLOCK clock)
-  : fuel(this), warnings(this), onBoardComputer(this), service(this),
-    can_(can), csPin_(csPin), canSpeed_(speed), canClock_(clock) {
+BMWF30Bench::BMWF30Bench(MCP2515 &can, uint8_t csPin, CAN_SPEED speed, CAN_CLOCK canClock)
+  : fuel(this), warnings(this), onBoardComputer(this), clock(this), service(this),
+    can_(can), csPin_(csPin), canSpeed_(speed), canClock_(canClock) {
   warnings.set(CC::SeatBelts::DRIVER, true);   // Match the desktop application: the driver seat-belt warning is active by default.
 }
 
@@ -265,6 +318,14 @@ void BMWF30Bench::setDefaults() {
   powertrain.setDriveMode(DRIVE_COMFORT);
   powertrain.setParkingBrake(false);
   powertrain.setCruiseControl(false, 80);
+  powertrain.setSpeedLimiter(false, 50);
+  powertrain.setEDriveMode(EDRIVE_AUTO);
+  powertrain.setStartStopOff(false);
+  powertrain.setEPowerMessage(false);
+  powertrain.setBatteryLevel(80);
+  powertrain.setChargeBars(0);
+  powertrain.setChargeBarsRpmNudge(true);
+  powertrain.setChargingScreen(false);   // hides a screen that was left on
 
   lights.setLowBeam(true);
   lights.setHighBeam(false);
@@ -272,6 +333,7 @@ void BMWF30Bench::setDefaults() {
   lights.setRearFogLight(false);
   lights.setTurnSignals(false, false);
   lights.setBacklight(80);
+  lights.setHighBeamAssistant(false);
 
   gauges.setCoolantTemperature(90);
   gauges.setLanguage(LANGUAGE_ENGLISH);
@@ -286,6 +348,8 @@ void BMWF30Bench::setDefaults() {
   warnings.setEpsFault(false);
   warnings.setTpmsLamp(false);
   warnings.setClearCode586(true);
+  warnings.seatBelts.setRear(false, false, false);
+  clock.setTimeFormat(TIME_FORMAT_24H);
 }
 
 void BMWF30Bench::restoreDefaults() {
@@ -523,8 +587,11 @@ void BMWF30Bench::update() {
     service.apply(service.val_ >= service.to_ || service.val_ < service.from_ ? service.from_ : service.val_ + 1);
   }
 
-  // 5) Receive frames from the instrument cluster.
-  if (service.rx_) pollRx();
+  // 5) Date/time write timeout.
+  if (clock.state_ && due(millis(), clock.deadline_)) clock.finish(3, 0);
+
+  // 6) Receive frames from the instrument cluster (Check Control, clock, diagnostics).
+  pollRx();
 
 }
 
@@ -568,8 +635,12 @@ void BMWF30Bench::sendFastFrames() {
     uint8_t r[4] = { (uint8_t)(0xC0 | c), (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(speed == 0 ? 0x81 : 0x91) };
     sendCrcFrame(0x1A1, r, 4, 0xA9); }
 
-  // 0x0F3 engine RPM
-  { uint8_t r[7] = { (uint8_t)(0x60 | c), (uint8_t)map(powertrain.rpm_, 0, 7000, 0x00, 0x2B),
+  // 0x0F3 engine RPM: 12 bits from bit 12 (byte 1 high nibble + byte 2), 10 rpm per bit.
+  // +1 bit (10 rpm) after a CHARGE bars change makes the cluster redraw the bars.
+  // Below 100 rpm the value is always a hard 0 without the nudge: a hybrid cluster switches between
+  // "engine running" and "engine off / electric" on 0 <-> 10 rpm and the display flickers.
+  { const uint16_t raw = (powertrain.rpm_ < 100) ? 0 : (uint16_t)(powertrain.rpm_ / 10) + (powertrain.nudge_ ? 1 : 0);
+    uint8_t r[7] = { (uint8_t)(((raw & 0x0F) << 4) | c), (uint8_t)(raw >> 4),
                      0xC0, 0xF0, gearForRpm(powertrain.gear_), 0xFF, 0xFF };
     sendCrcFrame(0x0F3, r, 7, 0x7A); }
 
@@ -592,20 +663,68 @@ void BMWF30Bench::sendFastFrames() {
     sendCrcFrame(0x2A7, r, 4, 0x9E);
   }
 
-  // 0x289 cruise control
-  if (powertrain.cruiseOn_) {
-    const uint16_t s = (uint16_t)powertrain.cruiseKmh_ * 16;
-    uint8_t r[7] = { (uint8_t)(0xF0 | c), 0x22, 0xE0, 0xE1, 0x80, (uint8_t)s, (uint8_t)(s >> 8) };
+  // 0x289 cruise control / speed limiter.
+  // Byte 2: 0x22 = set-speed mark on the speedometer, 0x26 = mark + set-speed number on the display.
+  // Byte 5: 0x80 = cruise control; limiter: 0xE0 = "LIMIT", 0x96 = flashing "LIMIT".
+  // Bytes 6-7: set speed * 16, low 2 bits = mode (0 cruise, 2 limiter).
+  if (powertrain.cruiseMode_ != CRUISE_OFF) {
+    const bool number = powertrain.numberMs_ == 0xFFFF ||
+                        (powertrain.numberMs_ && !due(millis(), powertrain.numberUntil_));
+    const bool lim = powertrain.cruiseMode_ == CRUISE_LIMITER;
+    const uint16_t s = (uint16_t)(((uint16_t)powertrain.cruiseKmh_ * 16) | (lim ? 2 : 0));
+    const uint8_t symbol = lim ? (powertrain.limiterBlink_ ? 0x96 : 0xE0) : 0x80;
+    uint8_t r[7] = { (uint8_t)(0xF0 | c), (uint8_t)(number ? 0x26 : 0x22), 0xE0, 0xE1, symbol,
+                     (uint8_t)s, (uint8_t)(s >> 8) };
     sendCrcFrame(0x289, r, 7, 0x82);
   } else {
     uint8_t r[7] = { (uint8_t)(0xF0 | c), 0xE0, 0xE0, 0xE1, 0x00, 0xEC, 0x01 };
     sendCrcFrame(0x289, r, 7, 0x82);
   }
 
+  // 0x308 hybrid eDrive mode (byte 3: 1 = MAX eDRIVE, 2 = SAVE).
+  { const uint8_t d[8] = { 0, 0, 0, (uint8_t)powertrain.edrive_, 0, 0, 0, 0 };
+    sendFrame(0x308, d, 8); }
+
+  // 0x30B auto start-stop (byte 3: bit 0x02 = "A OFF" lamp, bit 0x04 = "ePower" message).
+  { const uint8_t b = (uint8_t)((powertrain.startStopOff_ ? 0x02 : 0) | (powertrain.ePower_ ? 0x04 : 0));
+    const uint8_t d[8] = { 0, 0, 0, b, 0, 0, 0, 0 };
+    sendFrame(0x30B, d, 8); }
+
+  // 0x3AD hybrid battery: byte 5 = level * 2 (0.5 %/bit), byte 2 low nibble = CHARGE bars
+  // (0 none, 1-3 one, 4-6 two, 7-10 three). No CRC/counter; the cluster keeps the last value.
+  { static const uint8_t BARS[4] = { 0, 2, 5, 8 };
+    const uint8_t d[8] = { 0, 0, BARS[powertrain.bars_], 0, 0, (uint8_t)(powertrain.battery_ * 2), 0, 0 };
+    sendFrame(0x3AD, d, 8); }
+
+  // 0x3B4 charging state (byte 2, bits 0-1): 1 = charging - full charging screen (latched by the
+  // cluster), 2 = plugged in - gauge only, fades out (used for 5 s to hide the screen), 0 = not
+  // plugged in. Always sent: once the cluster has seen this frame, a missing frame or a plugged-in
+  // state blocks the battery level / CHARGE bars and causes CC 586.
+  { uint8_t state = 0x00;
+    if (powertrain.chargeScreen_) state = 0x01;
+    else if (powertrain.chargeHide_) {
+      if (millis() - powertrain.chargeHideAt_ < 5000) state = 0x02;
+      else powertrain.chargeHide_ = false;
+    }
+    const uint8_t d[8] = { 0, 0, state, 0, 0, 0, 0, 0 };
+    sendFrame(0x3B4, d, 8); }
+
+  // 0x36A high beam assistant (byte 0: bit 0x02 = FLA icon).
+  { const uint8_t d[8] = { (uint8_t)(lights.fla_ ? 0x02 : 0x00), 0, 0, 0, 0, 0, 0, 0 };
+    sendFrame(0x36A, d, 8); }
+
   // 0x19B / 0x297 safety systems.
   { uint8_t r[7] = { (uint8_t)(0x40 | c), 0x40, 0x55, 0xFD, 0xFF, 0xFF, 0xFF };
     sendCrcFrame(0x19B, r, 7, 0xFF); }
-  { uint8_t r[6] = { (uint8_t)(0xE0 | c), 0xF1, 0xF0, 0xF2, 0xF2, 0xFE };
+  // 0x297 seat belts: byte 2 driver, 3 passenger, 4 rear left, 5 rear right, 6 rear middle.
+  // Rear seat values: 0xF1 = fastened (green), 0xF2 = unfastened (red), 0xF0 = no status.
+  { uint8_t rl = 0xF0, rr = 0xF0, rm = 0xF0;
+    if (!warnings.rearBeltHidden_) {
+      rl = warnings.rearBelt_[0] ? 0xF1 : 0xF2;
+      rm = warnings.rearBelt_[1] ? 0xF1 : 0xF2;
+      rr = warnings.rearBelt_[2] ? 0xF1 : 0xF2;
+    }
+    uint8_t r[6] = { (uint8_t)(0xE0 | c), 0xF1, 0xF0, rl, rr, rm };
     sendCrcFrame(0x297, r, 6, 0x28); }
 
   // 0x368
@@ -662,8 +781,10 @@ void BMWF30Bench::sendSlowFrames() {
   { const uint8_t d[2] = { (uint8_t)map(lights.backlight_, 0, 100, 0, 253), 0xFF };
     sendFrame(0x202, d, 2); }
 
-  // 0x291 language / units (18 = Polish, 18 = Celsius, 89 = km).
-  { const uint8_t d[8] = { gauges.lang_, 18, 89, 0, 0, 0, 0, 0 };
+  // 0x291 language / units. Byte 1: Celsius + time format (bits 2-3: 1 = 12h, 2 = 24h, 0 = keep).
+  // Byte 2 = 89: km, l/100km.
+  { const uint8_t units = (uint8_t)(0x12 | ((uint8_t)clock.format_ << 2));
+    const uint8_t d[8] = { gauges.lang_, units, 89, 0, 0, 0, 0, 0 };
     sendFrame(0x291, d, 8); }
 
   // 0x1EE BC idle state (when no button pulse is active).
@@ -719,7 +840,36 @@ void BMWF30Bench::pollRx() {
   struct can_frame f;
   for (uint8_t n = 0; n < 8; ++n) {
     if (can_.readMessage(&f) != MCP2515::ERROR_OK) return;
-    if (f.can_id == 0x336 && f.can_dlc >= 3) {
+    const uint16_t id = (uint16_t)(f.can_id & CAN_SFF_MASK);
+
+    // Diagnostic answers from the cluster (0x686, extended address 0xF1 = tester).
+    if (id == 0x686 && f.can_dlc >= 4 && f.data[0] == 0xF1 && clock.state_) {
+      if (clock.state_ == 1 && (f.data[1] & 0xF0) == 0x30) {          // Flow Control
+        sendFrame(0x6F1, clock.cf_, 8);
+        clock.state_ = 2;
+        clock.deadline_ = millis() + 1000;
+      } else if (f.data[1] == 0x03 && f.data[2] == 0x6E && f.data[3] == 0xD1) {
+        clock.finish(1, 0);                                            // positive response
+      } else if (f.data[2] == 0x7F && f.data[3] == 0x2E && f.can_dlc >= 5) {
+        if (f.data[4] == 0x78) clock.deadline_ = millis() + 3000;      // response pending
+        else clock.finish(2, f.data[4]);
+      }
+      continue;
+    }
+
+    // 0x2F8 cluster date/time: hh mm ss DD (MM<<4|0x0F) YYlo YYhi flags.
+    if (id == 0x2F8 && f.can_dlc >= 7) {
+      clock.valid_ = f.data[0] < 24 && f.data[1] < 60;
+      if (clock.valid_) {
+        clock.h_ = f.data[0]; clock.mi_ = f.data[1]; clock.s_ = f.data[2];
+        clock.d_ = f.data[3]; clock.mo_ = f.data[4] >> 4;
+        clock.y_ = (uint16_t)(f.data[5] | ((uint16_t)f.data[6] << 8));
+      }
+      continue;
+    }
+
+    if (!service.rx_) continue;
+    if (id == 0x336 && f.can_dlc >= 3) {
       uint16_t code = f.data[1] | ((uint16_t)f.data[2] << 8);
       if (code == 0xFFFF) code = 0;
       if (code != service.lastCc_) {
