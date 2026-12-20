@@ -464,7 +464,7 @@ def parse_st(line: str) -> dict[str, int | str]:
 # ======================================================================================
 #  USER INTERFACE — THEME
 # ======================================================================================
-APP_VERSION = "1.6.0"   # Must match the Serial Bridge firmware (HELLO line).
+APP_VERSION = "1.7.0"   # Must match the Serial Bridge firmware (HELLO line).
 
 C = dict(
     bg="#0e1015", side="#12151b", panel="#151821", card="#1a1e26", card_hi="#222733", field="#262b36",
@@ -679,6 +679,18 @@ I18N: dict[str, tuple[str, str]] = {
     "Engine and speed": ("Silnik i prędkość", "Motor und Geschwindigkeit"),
     "Engine speed": ("Obroty silnika", "Motordrehzahl"),
     "Road speed": ("Prędkość jazdy", "Fahrgeschwindigkeit"),
+    "Instant fuel consumption": ("Chwilowe spalanie", "Momentanverbrauch"),
+    "Consumption": ("Spalanie", "Verbrauch"),
+    "The small l/100km gauge on the rev counter. The cluster works it out from this value and the road "
+    "speed, so the needle moves only while the car is moving. On the 330e cluster the gauge is shown "
+    "in SPORT mode. Its scale ends at 20 l/100km: a higher value only puts the needle at the end of the scale.": (
+        "Mały wskaźnik l/100km na obrotomierzu. Zestaw liczy go z tej wartości i z prędkości jazdy, więc "
+        "wskazówka rusza się tylko podczas jazdy. W zestawie 330e wskaźnik jest widoczny w trybie SPORT. "
+        "Skala kończy się na 20 l/100km: większa wartość tylko ustawia wskazówkę na końcu skali.",
+        "Die kleine l/100km-Anzeige im Drehzahlmesser. Das Kombi berechnet sie aus diesem Wert und der "
+        "Fahrgeschwindigkeit, die Nadel bewegt sich also nur während der Fahrt. Im 330e-Kombi ist die "
+        "Anzeige im SPORT-Modus sichtbar. Die Skala endet bei 20 l/100km: ein höherer Wert stellt die Nadel "
+        "nur ans Skalenende."),
     "automatic or manual mode": ("tryb automatyczny lub manualny", "Automatik oder manueller Modus"),
     "Automatic": ("Automat", "Automatik"),
     "Manual (M1–M8)": ("Manualnie (M1–M8)", "Manuell (M1–M8)"),
@@ -2252,6 +2264,13 @@ def run_panel(link: SerialLink, initial_port: str | None) -> tk.Tk:
     c = card(p_eng, "Engine and speed", api="cluster.powertrain.setRpm(rpm);  cluster.powertrain.setSpeed(kmh);")
     W["rpm"] = slider_row(c, "Engine speed", 0, 7000, 3000, lambda n: send(f"rpm {n}", "rpm"), unit=" rpm")
     W["spd"] = slider_row(c, "Road speed", 0, 260, 0, lambda n: send(f"speed {n}", "speed"), unit=" km/h")
+    c = card(p_eng, "Instant fuel consumption",
+             desc="The small l/100km gauge on the rev counter. The cluster works it out from this value and the road "
+                  "speed, so the needle moves only while the car is moving. On the 330e cluster the gauge is shown "
+                  "in SPORT mode. Its scale ends at 20 l/100km: a higher value only puts the needle at the end of the scale.",
+             api="cluster.powertrain.setFuelConsumption(7.5);")
+    W["cons"] = slider_row(c, "Consumption", 0, 20, 0, lambda n: send(f"consumption {n}", "consumption"),
+                           unit=" l/100km")
     cols = columns(p_eng, 2)
     c = card(cols[0], "Gear", "automatic or manual mode", api="cluster.powertrain.setGear(BMWF30Bench::GEAR_D);", padx=7)
     para(c, "Automatic", size=8, color=C["dim"])
@@ -2704,6 +2723,8 @@ def run_panel(link: SerialLink, initial_port: str | None) -> tk.Tk:
                 widget.set_value(st[key])
         if "bat" in st:
             W["bat_c"].set_value(st["bat"])
+        if isinstance(st.get("cons"), int):
+            W["cons"].set_value(min(20, round(st["cons"] / 10)))
         g = st.get("gear")
         if g is not None:
             W["gear_a"].set(g if g >= 10 else None)

@@ -67,7 +67,7 @@ Connect the module's **CAN-H / CAN-L** to the cluster's CAN pair. The cluster al
 
 4. Pick the Arduino port and click **Connect**. The cluster does its needle sweep, and the app unlocks when the bridge reports `READY`.
 
-The library, the Serial Bridge and `BenchApp.py` must come from the **same release** (1.6.0). The app warns you if the firmware version does not match. After updating the library, upload the bridge again.
+The library, the Serial Bridge and `BenchApp.py` must come from the **same release** (1.7.0). The app warns you if the firmware version does not match. After updating the library, upload the bridge again.
 
 ---
 
@@ -80,7 +80,7 @@ The library, the Serial Bridge and `BenchApp.py` must come from the **same relea
 | Category | Page | What you can do |
 |---|---|---|
 | Overview | Dashboard | Live RPM and speed dials, status tiles, quick scenes, active warnings |
-| Driving | Engine & gears | RPM, speed, P/R/N/D and M1–M9, driving mode, ignition |
+| Driving | Engine & gears | RPM, speed, instant fuel consumption, P/R/N/D and M1–M9, driving mode, ignition |
 | Driving | Cruise & limiter | Cruise control or speed limiter, set speed, flashing LIMIT |
 | Hybrid · 330e | eDrive & battery | eDrive mode, battery level, CHARGE bars, A OFF, ePower |
 | Hybrid · 330e | Charging | Charging screen on/off, battery level |
@@ -124,6 +124,7 @@ All calls are made on the `cluster` object, for example `cluster.powertrain.setR
 |---|---|---|
 | Rev counter | Engine speed, 10 rpm resolution | `powertrain.setRpm(2500)` |
 | Speedometer | Vehicle speed in km/h | `powertrain.setSpeed(100)` |
+| Instant consumption | Small l/100km needle on the rev counter. The gauge scale ends at 20 l/100km (the library accepts up to 99.9, higher values put the needle at the end of the scale). Moves only while the speed is above 0. On the 330e cluster it is shown in SPORT mode | `powertrain.setFuelConsumption(7.5)` |
 | Gear | P, R, N, D or manual M1–M9 | `powertrain.setGear(BMWF30Bench::GEAR_D)` |
 | Driving mode | Comfort, Sport, Sport+, Eco Pro, Traction, DSC off | `powertrain.setDriveMode(BMWF30Bench::DRIVE_SPORT)` |
 | Parking brake | Parking brake lamp | `powertrain.setParkingBrake(on)` |
@@ -611,6 +612,7 @@ The bridge also accepts plain-text commands in the Arduino Serial Monitor (11520
 | `speed` | `speed 60` | Set vehicle speed in km/h |
 | `gear` | `gear D`, `gear M3` | Set gear |
 | `mode` | `mode sport` | Set driving mode |
+| `consumption` | `consumption 7.5` | Instant fuel consumption needle in l/100km (`7,5` also works) |
 | `cruise` | `cruise 1 100` | Enable cruise control and set target speed |
 | `limiter` | `limiter 1 50 1` | Speed limiter ON, 50 km/h, flashing LIMIT (last argument optional) |
 | `setnum` | `setnum 65535` | Set-speed number on display: ms after a change, `65535` always (`0` = library does not send it) |
@@ -679,6 +681,7 @@ Check Control messages are switched by their number from the [catalog](#check-co
 - **Charging screen:** never send the "plugged in" state (`0x3B4` = 2) all the time yourself. The cluster then freezes the battery level and CHARGE bars. `setChargingScreen()` handles this correctly. If a cluster gets stuck anyway, see [Troubleshooting](#troubleshooting).
 - **Speed limit signs, lane departure and "hands on the wheel" messages** come from the camera module (KAFAS) on its own frames, not as Check Control codes. They are not available.
 - **Some Check Control codes show nothing** on the cluster. They are shown only on the central display (CID) or need a different coding.
+- **Instant consumption needle:** the cluster counts the fuel in steps of about 0.2 ml, so the needle moves a little even at a constant value. The scale was calibrated on the test cluster (correction ×1.3).
 - **One test cluster.** Everything was verified on one 2017 330e 6WA cluster. Other part numbers, software levels or codings may behave differently.
 
 ---
@@ -701,10 +704,19 @@ Check Control messages are switched by their number from the [catalog](#check-co
 
 ## Tested
 
+Release 1.7.0:
+
+- All 7 examples build for Arduino Nano with all compiler warnings enabled and no warnings from the library or the examples. The Serial Bridge uses about 28.4 kB of the 30 kB flash and 1087 bytes of RAM.
+- Instant consumption needle on the 330e test cluster (SPORT mode): 5, 10 and 15 l/100km at 100 km/h and 10 l/100km at 50 km/h read correctly.
+
 Release 1.6.0:
 
-- All 7 examples build for Arduino Nano with all compiler warnings enabled and no warnings from the library or the examples. The Serial Bridge uses about 27.1 kB of the 30 kB flash and 1074 bytes of RAM.
 - On the 330e test cluster: gauges, gears and modes, lights, high beam assistant, turn signals, cruise control and limiter, seat belts, TPMS lamp, all 194 Check Control messages from the catalog (checked one by one), clock write and read-back, eDrive modes, A OFF, ePower, battery level, CHARGE bars and the charging screen.
+
+**Changes in 1.7.0:**
+
+- **Instant fuel consumption needle** works: `powertrain.setFuelConsumption(l/100km)`, bridge command `consumption`, slider on the app's *Engine & gears* page (0–20 l/100km, the end of the gauge scale). The cluster calculates the reading itself from the injected-fuel counter in frame `0x2C4` and the road speed.
+- New file `RAMKI_CAN.txt` (in Polish): every CAN frame the library sends and receives, byte by byte, with CRC, timing and order, and which library function uses which frame.
 
 **Changes in 1.6.0:**
 

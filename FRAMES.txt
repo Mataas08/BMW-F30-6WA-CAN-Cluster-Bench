@@ -1,0 +1,466 @@
+=====================================================================================
+ BMW F30 6WA - CAN Cluster Bench, library 1.7.0
+ ALL CAN FRAMES AND LIBRARY FUNCTIONS
+=====================================================================================
+
+Test cluster: BMW F30 6WA KOMBI from a 330e (2017, part number 6847245-02).
+Bus: PT-CAN 500 kbit/s, 11-bit IDs. Arduino Nano + MCP2515 (8 MHz, CS = D10).
+
+Contents
+  1. How to read this file (byte numbering, CRC, counter)
+  2. Schedule - what the library sends and when
+  3. Fast frames (every 50 ms), in sending order
+  4. Slow frames (every 250 ms), in sending order
+  5. Frames sent on demand (BC button, clock over UDS)
+  6. Frames received from the cluster
+  7. Library functions -> frames
+  8. Sequences (gauge startup, ignition cycle, quick refuel, clock)
+  9. What the library does NOT do (known limitations)
+
+
+-------------------------------------------------------------------------------------
+ 1. HOW TO READ THIS FILE
+-------------------------------------------------------------------------------------
+
+Bytes are numbered as they go on the bus: B0 = first data byte of the frame.
+DLC = number of data bytes. Values are hexadecimal (0x..) unless stated otherwise.
+
+CRC (frames marked "with CRC"):
+  B0 = CRC-8 SAE J1850 checksum over bytes B1..B(DLC-1):
+       polynomial 0x1D, initial value 0xFF, no bit reflection,
+       then XOR with the value assigned to the frame ("XOR" column).
+  Code (exactly as in the library):
+       crc = 0xFF
+       for each byte b in B1..Bn:  crc ^= b;  8 times: crc = (crc & 0x80) ? (crc << 1) ^ 0x1D : crc << 1
+       B0 = crc ^ XOR
+  The XOR value CANNOT be calculated from the frame ID (checked on 15 frames) - BMW uses
+  its own table. A new frame with a CRC needs its XOR value to be known.
+  Exception: the cluster does not check the CRC of frame 0x2C4 (any XOR works).
+
+Counter ("cnt"):
+  4-bit alive counter, 0..13, +1 on every fast tick (every 50 ms).
+  Usually the low nibble of B1 (e.g. B1 = 0xF0 | cnt). The slow frames use the same
+  counter (its value at the moment of sending).
+
+Frames "without CRC" - the cluster takes the data as it is.
+
+
+-------------------------------------------------------------------------------------
+ 2. SCHEDULE
+-------------------------------------------------------------------------------------
+
+cluster.update(), called from loop() (without delay()), does in this order:
+  1) BC button on a pin (if attachMenuButton was called) -> 0x1EE
+  2) end of the ignition cycle (ignition.cycle)
+  3) gauge startup sequence (clusterStart / gaugeStart)
+  4) 0x1EE BC button frame (press / release), if one is in progress
+  5) FAST TICK every 50 ms  -> the frames in section 3 (setPeriods(fast, slow) changes the periods)
+  6) SLOW TICK every 250 ms -> the frames in section 4 + Check Control messages (0x5C0)
+  7) scanner (service.scanCheckControl / scanTpms)
+  8) clock write timeout
+  9) frames received from the cluster (0x336, 0x2F8, 0x686)
+
+Late ticks are not made up with a burst of frames: after a long delay the library
+skips the missed ticks.
+
+
+-------------------------------------------------------------------------------------
+ 3. FAST FRAMES - every 50 ms, in this order
+-------------------------------------------------------------------------------------
+
+No  ID     DLC  CRC/XOR      What it is
+--  -----  ---  -----------  ----------------------------------------------
+ 1  0x12F   8   yes / 0x44   ignition (terminal 15)
+ 2  0x21A   3   no           lights
+ 3  0x349   5   no           fuel level
+ 4  0x5C0   8   no           clearing CC 586 and CC 585 (2 frames)
+ 5  0x1A1   5   yes / 0xA9   road speed
+ 6  0x0F3   8   yes / 0x7A   engine speed + gear for the rev counter
+ 7  0x3FD   5   yes / 0xD6   gear (selector)
+ 8  0x36E   5   yes / 0xD8   ABS/DSC "alive"
+ 9  0x0D7   2   no           alive counter
+10  0x2A7   5   yes / 0x9E   power steering (EPS) "alive"
+11  0x289   8   yes / 0x82   cruise control / speed limiter
+12  0x308   8   no           eDrive mode (hybrid)
+13  0x30B   8   no           start-stop "A OFF", ePower message
+14  0x3AD   8   no           high-voltage battery: level %, CHARGE bars
+15  0x3B4   8   no           charging screen
+16  0x36A   8   no           high beam assistant (FLA icon)
+17  0x19B   8   yes / 0xFF   safety systems
+18  0x297   7   yes / 0x28   seat belts (rear seat-belt icons)
+19  0x368   8   no           frame required by the cluster (constant)
+20  0x369   5   yes / 0xC5   RDC/TPMS (constant, does not drive the lamp)
+21  0x3F9   8   yes / 0xF1   drivetrain data 2 (engine running, temperatures)
+22  0x2C4   8   yes / 0xB2   injected-fuel counter + temperature
+                             (the cluster does not check this CRC)
+23  0x36F   5   yes / 0x17   parking brake
+24  0x2BB   5   yes / 0xDE   distance counter
+25  0x33B   6   yes / 0x6B   ACC (state with no car ahead)
+
+Details:
+
+1) 0x12F IGNITION - DLC 8, CRC XOR 0x44
+   B0 CRC
+   B1 0x80 | cnt
+   B2 0x8A = ignition ON, 0x08 = ignition OFF (also OFF during ignition.cycle())
+   B3 0xDD   B4 0xF1   B5 0x01   B6 0x30   B7 0x06   (constant)
+
+2) 0x21A LIGHTS - DLC 3, no CRC (in the fast tick so the lamps react at once)
+   B0 bit1 = high beam, bit2 = low beam, bit5 = front fog lights, bit6 = rear fog light
+   B1 0xC0   B2 0xF7
+
+3) 0x349 FUEL - DLC 5, no CRC
+   B0 0x00   B1 RAW left chamber   B2 0x00   B3 RAW right chamber   B4 0x00
+   RAW: lower value = more fuel. "correction" map (default): 0 % -> 37,
+   30 % -> 17, 100 % -> 3. "stock" map: 0 % -> 37, 50 % -> 18, 100 % -> 4.
+   The cluster damps the fuel needle heavily; for a fast change use an ignition cycle.
+
+4) 0x5C0 CLEARING CC 586 / 585 - same as 0x5C0 in section 4.6 (state 0x28 = off)
+   Only when warnings.setClearCode586(true) (on by default). The 330e cluster raises
+   CC 586 "drivetrain no restart" by itself on the bench.
+
+5) 0x1A1 ROAD SPEED - DLC 5, CRC XOR 0xA9
+   B0 CRC
+   B1 0xC0 | cnt
+   B2..B3 speed = km/h * 64.01 (little endian, B2 = low byte)
+   B4 0x81 = standing (0 km/h), 0x91 = moving
+   The cluster shows about 10 % (at most ~1 km/h) more than it receives.
+   The cluster also uses this speed for the instant fuel consumption (see 0x2C4).
+
+6) 0x0F3 ENGINE SPEED - DLC 8, CRC XOR 0x7A
+   B0 CRC
+   B1 (low nibble of the RPM value << 4) | cnt
+   B2 upper 8 bits of the RPM value
+        RPM value = 12 bits from bit 12 (B1 bits 4-7 + B2), 10 rpm per bit
+        below 100 rpm always a hard 0 (the hybrid cluster switches between "engine" and
+        "electric" on 0 <-> 10 rpm and the display flickers)
+        +1 bit (10 rpm) when the CHARGE bars change - the cluster redraws the bars only
+        when the RPM changes (setChargeBarsRpmNudge)
+   B3 0xC0   B4 0xF0
+   B5 gear for the rev counter: M1..M9 -> 5..13, R -> 2, N -> 1, others -> 0
+   B6 0xFF   B7 0xFF
+
+7) 0x3FD GEAR - DLC 5, CRC XOR 0xD6
+   B0 CRC
+   B1 cnt (counter only, no 0xF0)
+   B2 P = 0x20, R = 0x40, N = 0x60, D = 0x80, manual mode M1..M9 = 0x81
+   B3 0xFC   B4 0xFF
+
+8) 0x36E ABS/DSC - DLC 5, CRC XOR 0xD8
+   B0 CRC   B1 0xF0 | cnt   B2 0xFE   B3 0xFF   B4 0x14
+   NOT sent when warnings.setAbsFault(true): a missing frame = ABS/DSC fault on the cluster.
+
+9) 0x0D7 ALIVE - DLC 2, no CRC
+   B0 counter 0..253 (+1 every tick)   B1 0xFF
+
+10) 0x2A7 EPS - DLC 5, CRC XOR 0x9E
+   B0 CRC   B1 0xF0 | cnt   B2 0xFE   B3 0xFF   B4 0x14
+   NOT sent when warnings.setEpsFault(true): a missing frame = power steering fault.
+
+11) 0x289 CRUISE CONTROL / SPEED LIMITER - DLC 8, CRC XOR 0x82
+   Off:   B1 0xF0|cnt  B2 0xE0  B3 0xE0  B4 0xE1  B5 0x00  B6 0xEC  B7 0x01
+   On:
+   B0 CRC
+   B1 0xF0 | cnt
+   B2 0x22 = set-speed mark on the speedometer,
+      0x26 = mark + set-speed number on the display
+      (number for setSetSpeedDisplayTime ms after a change, 0xFFFF = always)
+   B3 0xE0   B4 0xE1
+   B5 symbol: cruise control 0x80 (MUST contain bit 0x80, otherwise nothing is shown);
+      limiter 0xE0 = "LIMIT", 0x96 = flashing "LIMIT"
+   B6..B7 (set km/h * 16) | mode  (little endian)
+      mode (2 lowest bits): 0 = cruise control, 1 = off, 2 = speed limiter
+   ACC (distance bars, car ahead, lane lines) does NOT work - it needs KOMBI coding.
+
+12) 0x308 eDRIVE - DLC 8, no CRC
+   B3 0 = AUTO eDRIVE (nothing), 1 = MAX eDRIVE (message), 2 = SAVE BATTERY (indicator)
+   other bytes 0x00
+
+13) 0x30B START-STOP / ePOWER - DLC 8, no CRC
+   B3 bit1 (0x02) = "A OFF" lamp, bit2 (0x04) = "ePower" message
+   other bytes 0x00
+
+14) 0x3AD HIGH-VOLTAGE BATTERY - DLC 8, no CRC, no counter (the cluster keeps the last value)
+   B2 CHARGE bars (low nibble): 0 = none, 2 = 1 bar, 5 = 2 bars, 8 = 3 bars
+      (cluster: 1-3 -> 1, 4-6 -> 2, 7-10 -> 3, 11-15 -> none)
+   B5 state of charge * 2 (0.5 % per bit, 0..200 = 0..100 %)
+   other bytes 0x00
+
+15) 0x3B4 CHARGING SCREEN - DLC 8, no CRC
+   B2 (bits 0-1): 0 = not plugged in, 1 = charging - full screen (the cluster latches it),
+      2 = plugged in - gauge only, fades out (the library sends 2 for 5 s to hide the screen)
+   other bytes 0x00
+   NOTE: the frame is always sent. A constant "2" or a missing frame blocks the battery
+   level and CHARGE bars and causes CC 586.
+
+16) 0x36A FLA - DLC 8, no CRC
+   B0 bit1 (0x02) = high beam assistant icon   other bytes 0x00
+
+17) 0x19B SAFETY SYSTEMS - DLC 8, CRC XOR 0xFF
+   B0 CRC   B1 0x40 | cnt   B2 0x40   B3 0x55   B4 0xFD   B5 0xFF   B6 0xFF   B7 0xFF
+
+18) 0x297 SEAT BELTS - DLC 7, CRC XOR 0x28
+   B0 CRC
+   B1 0xE0 | cnt
+   B2 0xF1 (driver)   B3 0xF0 (passenger)
+   B4 rear left, B5 rear right, B6 rear middle:
+      0xF1 = fastened (green), 0xF2 = unfastened (red), 0xF0 = no status
+      (hideRear() -> all 0xF0, the rear icons disappear)
+   The driver seat-belt warning is a separate CC message (warnings.seatBelts.driver).
+
+19) 0x368 - DLC 8, no CRC
+   B0 0x01   B1 0xF0 | cnt   B2..B7 0xFF
+
+20) 0x369 RDC/TPMS - DLC 5, CRC XOR 0xC5
+   B0 CRC   B1 0xF0 | cnt   B2 0x80   B3 0xA0   B4 0xA0
+   service.scanTpms replaces one of B2..B4. This frame does NOT drive the TPMS lamp
+   (the lamp = CC 336).
+
+21) 0x3F9 DRIVETRAIN DATA 2 - DLC 8, CRC XOR 0xF1
+   B0 CRC
+   B1 0x10 | cnt
+   B2 0x82 (vehicle state)
+   B3 0x4E (bits 0-1 = 2: engine running)
+   B4 0x7E
+   B5 temperature from setCoolantTemperature + 50
+   B6 0x05
+   B7 0x89 (maximum allowed engine speed / 50)
+
+22) 0x2C4 FUEL COUNTER - DLC 8, CRC XOR 0xB2 (the cluster does not check this CRC)
+   B0 CRC
+   B1 injected-fuel counter (8 bits, wraps 255 -> 0, about 256 ul per step)
+      -> from how fast it grows and from the road speed (0x1A1) the cluster works out the
+      INSTANT FUEL CONSUMPTION (small l/100km needle on the rev counter). The 0x2BB
+      distance has no effect.
+      The library adds 1 to the counter every 708923 units of
+      (consumption in 0.1 l/100km) * (km/h) * (ms),
+      i.e. ul/s = l/100km * 10 * km/h / 3.6, multiplied by 1.3
+      (correction measured on the bench; without it the needle shows ~75 %).
+   B2 temperature from setCoolantTemperature
+   B3 0x64   B4 0x64   B5 0x64   B6 0x01   B7 0xF1
+   The gauge scale ends at 20 l/100km - higher values put the needle at the end of the scale.
+
+23) 0x36F PARKING BRAKE - DLC 5, CRC XOR 0x17
+   B0 CRC   B1 0xF0 | cnt   B2 0x38   B3 0x00
+   B4 0x15 = applied (lamp), 0x14 = released
+
+24) 0x2BB DISTANCE - DLC 5, CRC XOR 0xDE
+   B0 CRC
+   B1 0xF0 | cnt
+   B2..B3 distance counter (16 bits, little endian, wraps)
+      + (km/h * 2.9) every tick; freezeTrip(true) stops it, resetTrip() sets it to 0
+   B4 0xF2
+   According to the floeplala project a missing frame causes a range error (not checked
+   on our bench).
+
+25) 0x33B ACC - DLC 6, CRC XOR 0x6B
+   B0 CRC
+   B1 0xF0 | ACC counter (step +4 modulo 15)
+   B2 0x5C (normal; 0x0A = flashing red car, 0x08 = red car)
+   B3 0x70   B4 0x00   B5 0x00
+
+
+-------------------------------------------------------------------------------------
+ 4. SLOW FRAMES - every 250 ms, in this order
+-------------------------------------------------------------------------------------
+
+1) 0x1F6 TURN SIGNALS - DLC 2, no CRC
+   B0 0x80 = off, otherwise 0x81 | (left << 4) | (right << 5):
+      0x91 = left, 0xA1 = right, 0xB1 = hazard lights
+   B1 0xF0
+
+2) 0x202 BACKLIGHT - DLC 2, no CRC
+   B0 brightness 0..253 (from 0..100 %)   B1 0xFF
+
+3) 0x291 LANGUAGE AND UNITS - DLC 8, no CRC
+   B0 language: 1 = German, 2 = English, 18 = Polish
+   B1 0x12 | (time format << 2): format 0 = keep, 1 = 12 h, 2 = 24 h
+      (0x16 = 12 h, 0x1A = 24 h); degrees Celsius
+   B2 89 (decimal) = km, l/100km
+   B3..B7 0x00
+
+4) 0x1EE BC BUTTON (idle) - DLC 2, no CRC
+   B0 0x00   B1 0xFF
+   Sent only when no press is in progress (see section 5).
+
+5) 0x3A7 DRIVING MODE - DLC 7, CRC XOR 0x4A
+   B0 CRC   B1 0xF0 | cnt   B2 0x00   B3 0x00
+   B4 mode: 1 = TRACTION, 2 = COMFORT, 4 = SPORT, 5 = SPORT+, 6 = DSC OFF, 7 = ECO PRO
+   B5 0x11   B6 0xC0
+   (In SPORT the 330e cluster shows the instant fuel consumption gauge; in COMFORT the
+   CHARGE bars.)
+
+6) 0x5C0 CHECK CONTROL - DLC 8, no CRC, several frames in one tick
+   B0 0x40
+   B1 message code - low byte
+   B2 message code - high byte   (codes 0..1023)
+   B3 0x29 = message active, 0x28 = cleared
+   B4..B7 0xFF
+   Order within the tick (each code at most once):
+     a) the code tested by the scanner (service.scanCheckControl), state 0x29
+     b) all enabled codes (ascending), state 0x29
+     c) the "always clear" list, if the code is not enabled, state 0x28:
+        14 15 16 17 18 19 24 34 36 42 70 71 77 213 215 139 140 141 143 147 149
+     d) TPMS lamp = code 336, state 0x29 or 0x28 (setTpmsLamp)
+     e) codes switched off by the user (8-entry queue), state 0x28 - still sent,
+        because the cluster can keep a message after the Arduino restarts
+   So a message is repeated every 250 ms for as long as it is enabled.
+
+
+-------------------------------------------------------------------------------------
+ 5. FRAMES SENT ON DEMAND
+-------------------------------------------------------------------------------------
+
+0x1EE BC BUTTON (on-board computer) - DLC 2, no CRC
+   pressed:   B0 0x4C (setCode)   B1 0xFF   - every 100 ms while held (300 ms)
+   released:  B0 0x00             B1 0xFF   - one frame (then the idle frame from 4.4)
+   Sources: onBoardComputer.press() (pulse), setPressed(true/false) (manual),
+            button on the pin given to attachMenuButton(pin) (Serial Bridge: D7 to GND).
+   press() does not trigger more often than every 250 ms.
+
+0x6F1 -> 0x686 CLOCK AND DATE (UDS, extended addressing, cluster = address 0x86)
+   Request 2E D1 13 (write DID D113), 11 bytes, ISO-TP:
+     0x6F1  86 10 0B 2E D1 13 hh mm          (First Frame)
+     0x686  F1 3x ..                          (Flow Control from the cluster)
+     0x6F1  86 21 ss DD MM YYhi YYlo 00      (Consecutive Frame)
+   Response on 0x686:
+     F1 03 6E D1 ..      = written (event EVENT_CLOCK_OK)
+     F1 .. 7F 2E 78      = the cluster asks to wait (timeout +3 s)
+     F1 .. 7F 2E NRC     = error (EVENT_CLOCK_FAIL, NRC code)
+   No response within 1 s = error (result 3).
+
+
+-------------------------------------------------------------------------------------
+ 6. FRAMES RECEIVED FROM THE CLUSTER
+-------------------------------------------------------------------------------------
+
+0x336  CC message currently shown: B1 = code low byte, B2 = code high byte
+       (0xFFFF = none). A change -> event EVENT_CC (when service.monitorRx(true)).
+0x2F8  cluster clock: B0 hour, B1 minute, B2 second, B3 day, B4 = (month << 4) | 0x0F,
+       B5 year low byte, B6 year high byte, B7 flags -> clock.hour() ... clock.year().
+0x686  diagnostic responses (clock write, section 5).
+
+
+-------------------------------------------------------------------------------------
+ 7. LIBRARY FUNCTIONS -> FRAMES
+-------------------------------------------------------------------------------------
+
+The functions only store the state. update() sends the frames on the next tick
+(fast tick within 50 ms, slow tick within 250 ms).
+
+STARTUP AND OPERATION
+  begin()                         starts the MCP2515 (500 kbit/s), no frames
+  clusterStart(ignitionOn)        begin + 50/250 ms periods + defaults + ignition,
+                                  then the gauge startup sequence (section 8)
+  gaugeStart(ms)                  the needle sequence only: 0x1A1 + 0x0F3
+  update()                        sends everything (section 2)
+  setPeriods(fast, slow)          tick periods (default 50 and 250 ms)
+  setFastUpdates / setSlowUpdates switch the fast / slow tick on or off
+  setBootDelay(ms)                wait before the needle sequence (default 2000 ms)
+  setDefaults() / restoreDefaults()  default values of all frames
+                                     (restoreDefaults also stops the scanner and clears CC)
+
+IGNITION
+  ignition.set(on)                0x12F B2 (0x8A / 0x08)
+  ignition.cycle(ms)              0x12F B2 = 0x08 for ms, then 0x8A (event EVENT_IGN_ON)
+
+POWERTRAIN
+  powertrain.setRpm(rpm)                  0x0F3 B1-B2
+  powertrain.setSpeed(kmh)                0x1A1 B2-B4, plus the rate of 0x2BB and 0x2C4
+  powertrain.setGear(g)                   0x3FD B2 and 0x0F3 B5
+  powertrain.setDriveMode(m)              0x3A7 B4
+  powertrain.setParkingBrake(on)          0x36F B4
+  powertrain.setCruiseControl(on, kmh)    0x289
+  powertrain.setSpeedLimiter(on, kmh, blink)  0x289 (mode 2, B5 0xE0 / 0x96)
+  powertrain.setSetSpeedDisplayTime(ms)   0x289 B2 (0x26 for ms after a change, then 0x22)
+  powertrain.setFuelConsumption(l100)     0x2C4 B1 (fuel counter), works when speed > 0
+  powertrain.freezeTrip(on) / resetTrip() 0x2BB B2-B3
+  powertrain.setEDriveMode(m)             0x308 B3
+  powertrain.setStartStopOff(on)          0x30B B3 bit1
+  powertrain.setEPowerMessage(on)         0x30B B3 bit2
+  powertrain.setBatteryLevel(%)           0x3AD B5
+  powertrain.setChargeBars(0..3)          0x3AD B2 (+ 10 rpm in 0x0F3 if the nudge is on)
+  powertrain.setChargeBarsRpmNudge(on)    0x0F3 (switches the +10 rpm nudge on or off)
+  powertrain.setChargingScreen(on)        0x3B4 B2 (1; after switching off 2 for 5 s, then 0)
+
+LIGHTS
+  lights.setLowBeam / setHighBeam / setFrontFogLights / setRearFogLight   0x21A B0
+  lights.setTurnSignals / setLeftTurnSignal / setRightTurnSignal / setHazardLights  0x1F6 B0
+  lights.setBacklight(%)                  0x202 B0
+  lights.setHighBeamAssistant(on)         0x36A B0 bit1
+
+GAUGES
+  gauges.setCoolantTemperature(C)         0x3F9 B5 and 0x2C4 B2
+  gauges.setLanguage(l)                   0x291 B0
+
+FUEL
+  fuel.setPercent(%) / setMap(m)          0x349 B1, B3
+  fuel.setRaw(left, right)                0x349 B1, B3 without the map
+  fuel.quickUpdate()                      speed 0 + ignition.cycle(3000) (section 8)
+  fuel.setAutoIgnitionCycle(on)           quickUpdate() after every level change
+
+WARNINGS (Check Control)
+  warnings.set(code, on)                  0x5C0 (section 4.6), codes 0..1023
+  warnings.<group>.<function>(on)         the same with ready-made codes (doors, engine, brakes, ...)
+  warnings.clearAll()                     all enabled codes -> 0x28
+  warnings.setTpmsLamp(on)                0x5C0 code 336
+  warnings.setAbsFault(on)                stops sending 0x36E
+  warnings.setEpsFault(on)                stops sending 0x2A7
+  warnings.setClearCode586(on)            clearing CC 586/585 on every fast tick
+  warnings.seatBelts.rearLeft/rearMiddle/rearRight/setRear  0x297 B4-B6
+  warnings.seatBelts.hideRear()           0x297 B4-B6 = 0xF0
+
+ON-BOARD COMPUTER
+  onBoardComputer.press()                 0x1EE 4C FF ..., then 00 FF
+  onBoardComputer.setPressed(on)          0x1EE 4C FF (while true) / 00 FF
+  attachMenuButton(pin)                   button on a pin -> press()
+
+CLOCK
+  clock.setDateTime(y, m, d, h, min, s)   UDS 0x6F1 / 0x686 (section 5)
+  clock.setTimeFormat(f)                  0x291 B1
+  clock.hour() ... clock.year()           read from 0x2F8
+
+SERVICE
+  service.scanCheckControl(from, to, ms)  0x5C0 consecutive codes every ms
+  service.scanTpms(byte, from, to, ms)    0x369 consecutive values of one byte
+  service.monitorRx(on)                   receiving 0x336 (EVENT_CC events)
+
+
+-------------------------------------------------------------------------------------
+ 8. SEQUENCES
+-------------------------------------------------------------------------------------
+
+GAUGE STARTUP (clusterStart)
+  t = 0          all frames, speed 0, RPM 0, ignition ON
+  t = 2 s        (setBootDelay) speed 260 km/h, RPM 7000 - needles at maximum
+  t = 4 s        speed 0, RPM 0
+  t = 6 s        done, startupReady() = true (the Serial Bridge prints READY)
+
+IGNITION CYCLE (ignition.cycle(ms))
+  0x12F B2 = 0x08 for ms, then 0x8A again. All other frames keep going.
+
+QUICK REFUEL (fuel.quickUpdate)
+  speed = 0 -> 3 s ignition cycle -> after switching on, the cluster shows the new level
+  at once (otherwise the fuel needle moves very slowly).
+
+CLOCK WRITE (clock.setDateTime)
+  First Frame -> wait for Flow Control on 0x686 -> Consecutive Frame -> response 6E D1.
+
+HIDING THE CHARGING SCREEN (setChargingScreen(false) after true)
+  0x3B4 B2 = 2 for 5 s (gauge only, fades out), then 0.
+
+REDRAWING THE CHARGE BARS (setChargeBars with the nudge on)
+  0x3AD B2 = new value and at the same time 0x0F3 RPM +10 rpm (or back),
+  because the cluster redraws the bars only when the RPM changes.
+
+
+-------------------------------------------------------------------------------------
+ 9. WHAT THE LIBRARY DOES NOT DO
+-------------------------------------------------------------------------------------
+
+- ACC (distance bars, car ahead), lane lines (0x327) and speed limit signs - they need
+  KOMBI coding / the KAFAS camera. Nothing is shown.
+- The "+" / eBOOST side of the power meter and the electric range - not found.
+- The instant fuel consumption needle moves a little at a constant value (coarse fuel counter).
+- The odometer (total mileage) is never rolled back or set.
+- Everything was checked on one 330e 6WA cluster; other part numbers / codings may differ.

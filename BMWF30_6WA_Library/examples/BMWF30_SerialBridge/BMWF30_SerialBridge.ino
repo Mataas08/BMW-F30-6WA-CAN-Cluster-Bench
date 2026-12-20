@@ -15,7 +15,7 @@ static const uint8_t MCP2515_CS_PIN = 10;
 static const CAN_SPEED BMW_CAN_SPEED = CAN_500KBPS;
 static const CAN_CLOCK BMW_CAN_CLOCK = MCP_8MHZ; // Use MCP_16MHZ if the module has a 16 MHz oscillator.
 static const uint16_t REPORT_DEFAULT_MS = 500;
-#define FW_VERSION "1.6.0"
+#define FW_VERSION "1.7.0"
 
 MCP2515 canController(MCP2515_CS_PIN);
 BMWF30Bench cluster(canController, MCP2515_CS_PIN, BMW_CAN_SPEED, BMW_CAN_CLOCK);
@@ -77,6 +77,7 @@ static void printState() {
   Serial.print(F(" chb="));     Serial.print(cluster.powertrain.chargeBars());
   Serial.print(F(" chn="));     Serial.print(cluster.powertrain.chargeBarsRpmNudge());
   Serial.print(F(" chs="));     Serial.print(cluster.powertrain.chargingScreen());
+  Serial.print(F(" cons="));    Serial.print((int)(cluster.powertrain.fuelConsumption() * 10.0f + 0.5f));
   Serial.print(F(" fla="));     Serial.print(cluster.lights.highBeamAssistant());
   Serial.print(F(" brl="));     Serial.print(cluster.warnings.seatBelts.isRearFastened(0));
   Serial.print(F(" brm="));     Serial.print(cluster.warnings.seatBelts.isRearFastened(1));
@@ -159,7 +160,7 @@ static void printHelp() {
     "# rpm N | speed N | gear P/R/N/D/M1..M9/10..13 | mode 1..7 or traction/comfort/sport/sport+/dscoff/eco\n"
     "# cruise 0/1 [kmh] | limiter 0/1 [kmh] [blink 0/1] | setnum MS (0=off, 65535=always)\n"
     "# edrive auto/max/save | aoff 0/1 | epower 0/1 | handbrake 0/1 | trip reset | trip freeze 0/1\n"
-    "# battery 0..100 | chgbars 0..3 | chgnudge 0/1 | chgscreen 0/1\n"
+    "# battery 0..100 | chgbars 0..3 | chgnudge 0/1 | chgscreen 0/1 | consumption L/100KM (e.g. 7.5)\n"
     "# --- LIGHTS ---\n"
     "# light lowBeam/highBeam/frontFog/rearFog 0/1 | fla 0/1 | blink L/R/A/0 | backlight N\n"
     "# --- GAUGES ---\n"
@@ -247,6 +248,13 @@ static void handleCommand(char *s) {
   else if (IS("chgbars") && a1) cluster.powertrain.setChargeBars((uint8_t)constrain(atoi(a1), 0, 3));
   else if (IS("chgnudge")) cluster.powertrain.setChargeBarsRpmNudge(argOnOff(a1));
   else if (IS("chgscreen")) cluster.powertrain.setChargingScreen(argOnOff(a1));
+  else if (IS("consumption") && a1) {
+    // "7.5" or "7,5" -> tenths, without pulling atof() into the sketch.
+    long tenths = atol(a1) * 10;
+    const char *dot = strpbrk(a1, ".,");
+    if (dot && dot[1] >= '0' && dot[1] <= '9') tenths += dot[1] - '0';
+    cluster.powertrain.setFuelConsumption((float)constrain(tenths, 0L, 999L) * 0.1f);
+  }
   else if (IS("fla")) cluster.lights.setHighBeamAssistant(argOnOff(a1));
   else if (IS("handbrake")) cluster.powertrain.setParkingBrake(argOnOff(a1));
   else if (IS("trip") && a1) {

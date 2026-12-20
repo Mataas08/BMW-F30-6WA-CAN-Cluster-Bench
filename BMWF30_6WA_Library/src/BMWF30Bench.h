@@ -225,8 +225,14 @@ public:
     // reports a plugged-in car (or is missing) the cluster blocks the driving displays (battery
     // level, CHARGE bars) and shows CC 586. Default false (not plugged in).
     void setChargingScreen(bool on);
+    // Instant fuel consumption needle (small l/100km gauge on the rev counter), 0..99.9 l/100km.
+    // The cluster works it out from the injected-fuel counter (0x2C4) and the road speed, so the
+    // needle shows the value only while the speed is above 0. On the 330e cluster the gauge is
+    // shown in SPORT mode. Default 0.
+    void setFuelConsumption(float litersPer100km);
     void freezeTrip(bool on);
     void resetTrip();
+    float fuelConsumption() const { return consumption_ * 0.1f; }
     uint16_t rpm() const { return rpm_; }
     uint16_t speed() const { return speed_; }
     Gear gear() const { return gear_; }
@@ -267,6 +273,7 @@ public:
     void touchCruise() { numberUntil_ = millis() + numberMs_; }
     bool freezeTrip_ = false;
     bool resetTrip_ = false;
+    uint16_t consumption_ = 0;   // 0.1 l/100km
   };
 
   // ---------------------------------------------------------------- Lights
@@ -831,6 +838,9 @@ private:
   unsigned long nextFast_ = 0, nextSlow_ = 0;
   uint8_t cnt_ = 0, alive_ = 0, acc_ = 0;
   uint16_t dist_ = 0;
+  uint8_t fuelCount_ = 0;          // 0x2C4 injected-fuel counter
+  uint32_t fuelSteps_ = 0;         // progress to the next counter step (see sendFastFrames)
+  unsigned long fuelAt_ = 0;
   uint32_t txFrames_ = 0, txErrors_ = 0;
 
   // buttons

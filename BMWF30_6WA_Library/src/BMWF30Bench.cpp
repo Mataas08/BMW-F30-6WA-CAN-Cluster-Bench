@@ -53,6 +53,9 @@ void BMWF30Bench::Powertrain::setChargeBars(uint8_t bars) {
   if (bars != bars_ && barsNudge_) nudge_ = !nudge_;   // force the cluster to redraw the bars
   bars_ = bars;
 }
+void BMWF30Bench::Powertrain::setFuelConsumption(float litersPer100km) {
+  consumption_ = (uint16_t)constrain((long)(litersPer100km * 10.0f + 0.5f), 0L, 999L);
+}
 void BMWF30Bench::Powertrain::setSpeed(int kmh)     { speed_ = (uint16_t)constrain(kmh, 0, 260); }
 void BMWF30Bench::Powertrain::setGear(Gear g)          { gear_ = g; }
 void BMWF30Bench::Powertrain::setDriveMode(DriveMode m){ mode_ = m; }
@@ -322,6 +325,7 @@ void BMWF30Bench::setDefaults() {
   powertrain.setChargeBars(0);
   powertrain.setChargeBarsRpmNudge(true);
   powertrain.setChargingScreen(false);   // hides a screen that was left on
+  powertrain.setFuelConsumption(0);
 
   lights.setLowBeam(true);
   lights.setHighBeam(false);
@@ -720,7 +724,18 @@ void BMWF30Bench::sendFastFrames() {
   { const uint8_t t = gauges.coolant_;
     uint8_t r[7] = { (uint8_t)(0x10 | c), 0x82, 0x4E, 0x7E, (uint8_t)(t + 50), 0x05, 0x89 };
     sendCrcFrame(0x3F9, r, 7, 0xF1);
-    uint8_t r2[7] = { 0x3E, t, 0x64, 0x64, 0x64, 0x01, 0xF1 };
+    // 0x2C4 byte 1 = injected-fuel counter (one step = 256 ul). The cluster works out the instant
+    // consumption from how fast it grows and from the road speed (0x1A1), not from 0x2BB.
+    // 1 l/100km = 10 ul/m, so ul/ms = (consumption_ / 10) * 10 * (km/h / 3.6) / 1000 * 1.3 and
+    // counter steps/ms = consumption_ * km/h * 1.3 / 3600 / 256, i.e. one step per
+    // 256 * 3600 / 1.3 = 708923 units of consumption_ * km/h * ms (integer math, no float).
+    // 1.3 = correction measured on the bench (without it the needle shows about 75 % of the value).
+    { const unsigned long now = millis();
+      const unsigned long dt = now - fuelAt_;
+      fuelAt_ = now;
+      if (dt < 1000) fuelSteps_ += (uint32_t)powertrain.consumption_ * speed * dt;   // max 999*260*999
+      while (fuelSteps_ >= 708923UL) { fuelSteps_ -= 708923UL; ++fuelCount_; } }
+    uint8_t r2[7] = { fuelCount_, t, 0x64, 0x64, 0x64, 0x01, 0xF1 };
     sendCrcFrame(0x2C4, r2, 7, 0xB2); }
 
   // 0x36F parking brake
