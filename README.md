@@ -14,7 +14,7 @@ BenchApp.py  ──USB serial──►  Arduino Nano (Serial Bridge + library)  
 
 > Developed and tested on a **6WA cluster from a 2017 BMW 330e (F30 plug-in hybrid)**, part number 6847245-02. Hybrid features need a hybrid cluster; everything else should work on other 6WA clusters, but they have not been tested.
 
-https://github.com/user-attachments/assets/ef9146f4-4ba6-4f60-a52a-88b80c21b03d
+
 
 ## Contents
 
@@ -29,6 +29,8 @@ https://github.com/user-attachments/assets/ef9146f4-4ba6-4f60-a52a-88b80c21b03d
 - [Known limitations](#known-limitations)
 - [Troubleshooting](#troubleshooting)
 
+---
+https://github.com/user-attachments/assets/ef9146f4-4ba6-4f60-a52a-88b80c21b03d
 ---
 
 ## Hardware
