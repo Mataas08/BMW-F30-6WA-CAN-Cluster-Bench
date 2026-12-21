@@ -30,7 +30,9 @@ BenchApp.py  ──USB serial──►  Arduino Nano (Serial Bridge + library)  
 - [Troubleshooting](#troubleshooting)
 
 ---
+
 https://github.com/user-attachments/assets/ef9146f4-4ba6-4f60-a52a-88b80c21b03d
+
 ---
 
 ## Hardware
