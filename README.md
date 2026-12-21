@@ -6,6 +6,8 @@ Run a BMW F30 **6WA** instrument cluster on your desk. An Arduino library genera
 
 **In total: about 250 functions** — **194 independent Check Control messages** (any code 0–1023 can be sent) plus **55 other functions**: gauges, lamps, gears and driving modes, lights, cruise control, hybrid displays, fuel, clock and tools.
 
+<img width="1451" height="811" alt="image" src="https://github.com/user-attachments/assets/6a731df7-a2ab-4da5-a11c-ba3cbb38bc16" />
+
 ```
 BenchApp.py  ──USB serial──►  Arduino Nano (Serial Bridge + library)  ──CAN 500k──►  6WA cluster
 ```
