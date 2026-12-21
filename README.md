@@ -1,10 +1,10 @@
 # BMW F30 6WA Instrument Cluster Bench
 
-<img width="1451" height="811" alt="image" src="https://github.com/user-attachments/assets/6a731df7-a2ab-4da5-a11c-ba3cbb38bc16" />
-
 **Arduino Nano + MCP2515 + Python desktop app**
 
 Run a BMW F30 **6WA** instrument cluster on your desk. An Arduino library generates the CAN frames the cluster expects: gauges, lamps, Check Control messages, hybrid displays and the clock. A desktop app lets you control everything with a mouse.
+
+**In total: about 250 functions** — **194 independent Check Control messages** (any code 0–1023 can be sent) plus **55 other functions**: gauges, lamps, gears and driving modes, lights, cruise control, hybrid displays, fuel, clock and tools.
 
 ```
 BenchApp.py  ──USB serial──►  Arduino Nano (Serial Bridge + library)  ──CAN 500k──►  6WA cluster
@@ -67,9 +67,9 @@ Connect the module's **CAN-H / CAN-L** to the cluster's CAN pair. The cluster al
    python BenchApp.py            # or: python3 BenchApp.py /dev/ttyUSB0
    ```
 
-4. Pick the Arduino port and click **Connect**. The cluster does its needle sweep, and the app unlocks when the bridge reports `READY`.
+4. Pick the Arduino port and click **Connect**. The cluster does its needle sweep and the fuel gauge start-up sequence (about 15 s), and the app unlocks when the bridge reports `READY`.
 
-The library, the Serial Bridge and `BenchApp.py` must come from the **same release** (1.7.0). The app warns you if the firmware version does not match. After updating the library, upload the bridge again.
+The library, the Serial Bridge and `BenchApp.py` must come from the **same release** (1.8.0). The app warns you if the firmware version does not match. After updating the library, upload the bridge again.
 
 ---
 
@@ -93,7 +93,8 @@ The library, the Serial Bridge and `BenchApp.py` must come from the **same relea
 | Instruments | Fuel & temperature | Fuel level, instant refuel, coolant temperature |
 | Instruments | Clock & date | Set the cluster clock from the PC, 12 h / 24 h |
 | Instruments | Display | Backlight, cluster language (the app switches to the same language) |
-| Warnings | Check Control | All 194 messages by category, search, "active only" filter |
+| Warnings | Warning lamps | The cluster's warning lamps in one place (Check Engine, ABS, DSC, airbag, parking brake, TPMS, A OFF …), linked to the same switches as the other pages |
+| Warnings | Check Control | All 194 messages by category (library order), colour dot per message, search, "active only" filter, expand / collapse all |
 | Tools | Console | Live log and manual commands |
 | Tools | Advanced | Auto-reconnect, CC 586 clearing, CAN RX monitor, defaults |
 
@@ -113,7 +114,7 @@ All calls are made on the `cluster` object, for example `cluster.powertrain.setR
 |---|---|---|
 | Cluster start | Starts CAN, applies defaults and runs the needle sweep (non-blocking) | `clusterStart(true)` |
 | Main loop | Sends all frames on time. Call it all the time, never use `delay()` | `update()` |
-| Startup finished | `true` once the needle sweep has finished | `startupReady()` |
+| Startup finished | `true` once the needle sweep and the fuel start-up sequence have finished | `startupReady()` |
 | Boot delay | Wait before the needle sweep while the cluster boots | `setBootDelay(ms)` |
 | Ignition | Ignition on / off | `ignition.set(on)` |
 | Ignition cycle | Ignition off for a moment, then on again | `ignition.cycle(3000)` |
@@ -126,7 +127,7 @@ All calls are made on the `cluster` object, for example `cluster.powertrain.setR
 |---|---|---|
 | Rev counter | Engine speed, 10 rpm resolution | `powertrain.setRpm(2500)` |
 | Speedometer | Vehicle speed in km/h | `powertrain.setSpeed(100)` |
-| Instant consumption | Small l/100km needle on the rev counter. The gauge scale ends at 20 l/100km (the library accepts up to 99.9, higher values put the needle at the end of the scale). Moves only while the speed is above 0. On the 330e cluster it is shown in SPORT mode | `powertrain.setFuelConsumption(7.5)` |
+| Instant consumption | Small l/100km needle on the rev counter. The gauge scale ends at 20 l/100km (the library accepts up to 99.9, higher values put the needle at the end of the scale). Reads the set value at any speed from about 8 km/h; below that the cluster shows 0. On the 330e cluster it is shown in SPORT mode | `powertrain.setFuelConsumption(7.5)` |
 | Gear | P, R, N, D or manual M1–M9 | `powertrain.setGear(BMWF30Bench::GEAR_D)` |
 | Driving mode | Comfort, Sport, Sport+, Eco Pro, Traction, DSC off | `powertrain.setDriveMode(BMWF30Bench::DRIVE_SPORT)` |
 | Parking brake | Parking brake lamp | `powertrain.setParkingBrake(on)` |
@@ -168,10 +169,11 @@ All calls are made on the `cluster` object, for example `cluster.powertrain.setR
 
 | Function | Description | Library call |
 |---|---|---|
-| Fuel level | Fuel gauge in percent | `fuel.setPercent(65)` |
+| Fuel level | Fuel gauge in percent. At standstill the needle reaches a new value in about 20–30 s | `fuel.setPercent(65)` |
 | Instant refuel | Stops the car and cycles the ignition so the needle jumps at once | `fuel.quickUpdate()` |
 | Auto refuel | Does the same automatically after every fuel change | `fuel.setAutoIgnitionCycle(on)` |
-| Fuel calibration | Fuel map or raw sender values for your cluster | `fuel.setMap(BMWF30Bench::FUEL_MAP_STOCK)` / `setRaw(l, r)` |
+| Fuel calibration | Fuel map or raw sender values for your cluster. Default: the CarCluster map (`FUEL_MAP_STOCK`) | `fuel.setMap(BMWF30Bench::FUEL_MAP_CORRECTION)` / `setRaw(l, r)` |
+| Cluster fuel estimate | Litres and range the cluster itself calculates (read from its frame `0x330`) | `fuel.clusterLitres()` / `fuel.clusterRangeKm()` / `fuel.clusterDataValid()` |
 | Coolant temperature | Temperature in °C | `gauges.setCoolantTemperature(90)` |
 | Language | English, German or Polish | `gauges.setLanguage(BMWF30Bench::LANGUAGE_POLISH)` |
 
@@ -683,7 +685,8 @@ Check Control messages are switched by their number from the [catalog](#check-co
 - **Charging screen:** never send the "plugged in" state (`0x3B4` = 2) all the time yourself. The cluster then freezes the battery level and CHARGE bars. `setChargingScreen()` handles this correctly. If a cluster gets stuck anyway, see [Troubleshooting](#troubleshooting).
 - **Speed limit signs, lane departure and "hands on the wheel" messages** come from the camera module (KAFAS) on its own frames, not as Check Control codes. They are not available.
 - **Some Check Control codes show nothing** on the cluster. They are shown only on the central display (CID) or need a different coding.
-- **Instant consumption needle:** the cluster counts the fuel in steps of about 0.2 ml, so the needle moves a little even at a constant value. The scale was calibrated on the test cluster (correction ×1.3).
+- **Instant consumption needle:** the cluster counts the fuel in steps of about 0.2 ml, so the needle moves ±1 l/100km even at a constant value. The formula was fitted on the test cluster (see `FRAMES.txt`, frame `0x2C4`). Below about 8 km/h the cluster shows 0.
+- **The cluster has its own fuel estimate.** It combines the fuel level (`0x349`) with the fuel it thinks was used (`0x2C4` counter × distance). A long drive with a high consumption and a constant fuel level drags its estimate down, and it can learn a correction that survives a 12 V cycle for a while. If the gauge drifts, set the fuel level again or use *Refuel now*; `fuel.clusterLitres()` shows what the cluster thinks.
 - **One test cluster.** Everything was verified on one 2017 330e 6WA cluster. Other part numbers, software levels or codings may behave differently.
 
 ---
@@ -699,12 +702,19 @@ Check Control messages are switched by their number from the [catalog](#check-co
 | CHARGE bars do not change | Keep the bars refresh on (`setChargeBarsRpmNudge(true)`) and RPM above 100 |
 | Battery level and CHARGE bars frozen, CC 586 keeps coming | The cluster is stuck in "plugged in". Disconnect the cluster's 12 V **and** the Arduino USB together for at least 1 minute |
 | Date/time reminder on the display | Set the clock once: *Clock & date → Set from PC time* |
-| Fuel needle reacts slowly | Normal cluster damping. Use *Refuel now* (`fuel.quickUpdate()`) |
+| Fuel needle reacts slowly | Normal cluster damping (about 20–30 s at standstill, much slower while driving). Use *Refuel now* (`fuel.quickUpdate()`) |
+| Fuel needle does not react at all after power-on | 1.8.0 runs a start-up sequence that unlocks the gauge. If it still does not move, check `cfl=` in the bridge state (`state`): it is the cluster's own fuel estimate in litres |
 | Hybrid features do nothing | They need a hybrid (330e) cluster |
 
 ---
 
 ## Tested
+
+Release 1.8.0:
+
+- All 7 examples build for Arduino Nano. The Serial Bridge uses about 28.7 kB of the 30 kB flash and 1092 bytes of RAM.
+- Fuel gauge on the 330e test cluster: reacts to the first change after power-on; at standstill the cluster's own estimate (`0x330`) follows 25 % → 10 L and 75 % within about 20 s.
+- Instant consumption needle (SPORT mode), set to 10 l/100km: 8, 10, 15, 20, 25, 30, 50, 100, 150 and 200 km/h all read 9–11; 15 and 20 l/100km at 100 km/h read 15 and 20.
 
 Release 1.7.0:
 
@@ -715,10 +725,18 @@ Release 1.6.0:
 
 - On the 330e test cluster: gauges, gears and modes, lights, high beam assistant, turn signals, cruise control and limiter, seat belts, TPMS lamp, all 194 Check Control messages from the catalog (checked one by one), clock write and read-back, eDrive modes, A OFF, ePower, battery level, CHARGE bars and the charging screen.
 
+**Changes in 1.8.0 (general fixes):**
+
+- **Fuel gauge works right after power-on.** After a power-up the cluster ignored fuel level changes until it had seen several of them. The start-up sequence now toggles the level a few times (8 s) before `READY`.
+- **Instant consumption needle re-calibrated.** Before, it never went above about 10–12 l/100km and read too low at low speed. Now it reads the set value from 8 km/h up to the end of the scale (20 l/100km).
+- **Default fuel map is now the CarCluster map** (`FUEL_MAP_STOCK`: 0 % → 37, 50 % → 18, 100 % → 4). The correction map ends at 4 instead of 3, because values outside 4–37 can freeze the needle.
+- **New: the cluster's own fuel estimate** from its frame `0x330`: `fuel.clusterLitres()`, `fuel.clusterRangeKm()`, bridge state fields `cfl=` and `crng=`.
+- **App:** new *Warning lamps* page; *Check Control* page with a colour dot per message, a colour legend and *Expand all / Collapse all*.
+
 **Changes in 1.7.0:**
 
 - **Instant fuel consumption needle** works: `powertrain.setFuelConsumption(l/100km)`, bridge command `consumption`, slider on the app's *Engine & gears* page (0–20 l/100km, the end of the gauge scale). The cluster calculates the reading itself from the injected-fuel counter in frame `0x2C4` and the road speed.
-- New file `RAMKI_CAN.txt` (in Polish): every CAN frame the library sends and receives, byte by byte, with CRC, timing and order, and which library function uses which frame.
+- New file `FRAMES.txt`: every CAN frame the library sends and receives, byte by byte, with CRC, timing and order, and which library function uses which frame.
 
 **Changes in 1.6.0:**
 

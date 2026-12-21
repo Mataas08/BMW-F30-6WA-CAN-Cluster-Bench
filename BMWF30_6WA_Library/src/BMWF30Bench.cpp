@@ -87,8 +87,9 @@ uint8_t BMWF30Bench::Fuel::mapPercent(uint8_t pct, FuelMap m) {
   int raw;
   if (m == FUEL_MAP_STOCK) {           // CarCluster: 0->37, 50->18, 100->4
     raw = (p <= 50) ? interp(p, 0, 50, 37, 18) : interp(p, 50, 100, 18, 4);
-  } else {                             // correction map: 0->37, 30->17, 100->3
-    raw = (p <= 30) ? interp(p, 0, 30, 37, 17) : interp(p, 30, 100, 17, 3);
+  } else {                             // correction map: 0->37, 30->17, 100->4
+    // (4 = full; values outside 4..37 are out of range and can freeze the needle)
+    raw = (p <= 30) ? interp(p, 0, 30, 37, 17) : interp(p, 30, 100, 17, 4);
   }
   return (uint8_t)constrain(raw, 0, 255);
 }
@@ -339,7 +340,7 @@ void BMWF30Bench::setDefaults() {
   gauges.setLanguage(LANGUAGE_ENGLISH);
 
   fuel.setAutoIgnitionCycle(false);
-  fuel.setMap(FUEL_MAP_CORRECTION);
+  fuel.setMap(FUEL_MAP_STOCK);          // CarCluster calibration (default since 1.8.0)
   fuel.setPercent(100);
 
   warnings.doors.closeAll();
@@ -406,8 +407,17 @@ void BMWF30Bench::updateGaugeStart(unsigned long now) {
   }
 
   if (gaugePhase_ == GAUGE_ZERO_HOLD && due(now, gaugeNext_)) {
-    // No fuel calibration is performed. Startup is complete after the zero hold.
-    gaugePhase_ = GAUGE_IDLE;
+    // Fuel-level prime: after power-up the cluster ignores the 0x349 level until it has
+    // seen several changes. Toggle empty/full a few times, then 0x349 returns to fuel.percent().
+    gaugePhase_ = GAUGE_FUEL_PRIME;
+    fuelPrimeStep_ = 0;
+    gaugeNext_ = now + FUEL_PRIME_STEP_MS;
+    return;
+  }
+
+  if (gaugePhase_ == GAUGE_FUEL_PRIME && due(now, gaugeNext_)) {
+    if (++fuelPrimeStep_ >= FUEL_PRIME_STEPS) gaugePhase_ = GAUGE_IDLE;   // startup complete
+    else gaugeNext_ = now + FUEL_PRIME_STEP_MS;
   }
 }
 
@@ -603,8 +613,10 @@ void BMWF30Bench::sendFastFrames() {
     sendFrame(0x21A, d, 3); }
 
   // 0x349 fuel — CarCluster sendFuel (isCarMini=false): [hi, lo, hi, lo, 0]
-  { const uint8_t l = fuel.rawMode_ ? fuel.rawL_ : fuel.raw();
-    const uint8_t p = fuel.rawMode_ ? fuel.rawR_ : fuel.raw();
+  { uint8_t l = fuel.rawMode_ ? fuel.rawL_ : fuel.raw();
+    uint8_t p = fuel.rawMode_ ? fuel.rawR_ : fuel.raw();
+    if (gaugePhase_ == GAUGE_FUEL_PRIME)   // even steps = empty, odd steps = full
+      l = p = Fuel::mapPercent((fuelPrimeStep_ & 1) ? 100 : 0, fuel.map_);
     const uint8_t d[5] = { 0x00, l, 0x00, p, 0x00 };
     sendFrame(0x349, d, 5); }
 
@@ -733,9 +745,14 @@ void BMWF30Bench::sendFastFrames() {
     { const unsigned long now = millis();
       const unsigned long dt = now - fuelAt_;
       fuelAt_ = now;
-      if (dt < 1000) fuelSteps_ += (uint32_t)powertrain.consumption_ * speed * dt;   // max 999*260*999
-      while (fuelSteps_ >= 708923UL) { fuelSteps_ -= 708923UL; ++fuelCount_; } }
-    uint8_t r2[7] = { fuelCount_, t, 0x64, 0x64, 0x64, 0x01, 0xF1 };
+      // Bench fit 2026-12-21: the cluster shows about (0.62 * flow - 1.0 l/h) / v_eff, where it uses
+      // v_eff = 22 km/h up to 15 km/h, blends to the real speed by 30 km/h, and shows 0 below ~8 km/h.
+      // So send (consumption * v_eff + 1.0 l/h) / 0.62. Flow unit = consumption_ * km/h = l/h * 1000.
+      const uint16_t vEff = speed <= 15 ? 22 : speed >= 30 ? speed : (uint16_t)(22 + (speed - 15) * 8 / 15);
+      const uint32_t flow = (uint32_t)powertrain.consumption_ * vEff;
+      if (dt < 1000 && powertrain.consumption_ && speed) fuelSteps_ += (flow + 1000UL) * dt;   // max 260740*999
+      while (fuelSteps_ >= 439532UL) { fuelSteps_ -= 439532UL; ++fuelCount_; } }   // 708923 * 0.62
+    uint8_t r2[7] = { fuelCount_, 0xFF, 0x64, 0x64, 0x64, 0x01, 0xF1 };   // byte 2 = 0xFF as in tests/ClusterFuel
     sendCrcFrame(0x2C4, r2, 7, 0xB2); }
 
   // 0x36F parking brake
@@ -859,6 +876,14 @@ void BMWF30Bench::pollRx() {
         clock.d_ = f.data[3]; clock.mo_ = f.data[4] >> 4;
         clock.y_ = (uint16_t)(f.data[5] | ((uint16_t)f.data[6] << 8));
       }
+      continue;
+    }
+
+    // 0x330 cluster fuel estimate: byte 3 ~ litres, bytes 6-7 range x16 (little-endian).
+    if (id == 0x330 && f.can_dlc >= 8) {
+      fuel.clusterLitres_ = f.data[3];
+      fuel.clusterRange16_ = (uint16_t)(f.data[6] | ((uint16_t)f.data[7] << 8));
+      fuel.clusterValid_ = true;
       continue;
     }
 

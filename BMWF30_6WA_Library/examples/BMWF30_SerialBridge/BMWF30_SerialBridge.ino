@@ -15,7 +15,7 @@ static const uint8_t MCP2515_CS_PIN = 10;
 static const CAN_SPEED BMW_CAN_SPEED = CAN_500KBPS;
 static const CAN_CLOCK BMW_CAN_CLOCK = MCP_8MHZ; // Use MCP_16MHZ if the module has a 16 MHz oscillator.
 static const uint16_t REPORT_DEFAULT_MS = 500;
-#define FW_VERSION "1.7.0"
+#define FW_VERSION "1.8.0"
 
 MCP2515 canController(MCP2515_CS_PIN);
 BMWF30Bench cluster(canController, MCP2515_CS_PIN, BMW_CAN_SPEED, BMW_CAN_CLOCK);
@@ -95,6 +95,10 @@ static void printState() {
   Serial.print(F(" fmap="));    Serial.print(cluster.fuel.map() == BMWF30Bench::FUEL_MAP_STOCK ? 'S' : 'K');
   Serial.print(F(" frm="));     Serial.print(cluster.fuel.rawMode());
   Serial.print(F(" fauto="));   Serial.print(cluster.fuel.autoIgnitionCycle());
+  Serial.print(F(" cfl="));
+  if (cluster.fuel.clusterDataValid()) Serial.print(cluster.fuel.clusterLitres()); else Serial.print('-');
+  Serial.print(F(" crng="));
+  if (cluster.fuel.clusterDataValid()) Serial.print(cluster.fuel.clusterRangeKm()); else Serial.print('-');
   Serial.print(F(" low="));     Serial.print(cluster.lights.lowBeam());
   Serial.print(F(" high="));    Serial.print(cluster.lights.highBeam());
   Serial.print(F(" ffog="));    Serial.print(cluster.lights.frontFogLights());

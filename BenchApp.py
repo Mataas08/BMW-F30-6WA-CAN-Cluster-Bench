@@ -464,7 +464,7 @@ def parse_st(line: str) -> dict[str, int | str]:
 # ======================================================================================
 #  USER INTERFACE — THEME
 # ======================================================================================
-APP_VERSION = "1.7.0"   # Must match the Serial Bridge firmware (HELLO line).
+APP_VERSION = "1.8.0"   # Must match the Serial Bridge firmware (HELLO line).
 
 C = dict(
     bg="#0e1015", side="#12151b", panel="#151821", card="#1a1e26", card_hi="#222733", field="#262b36",
@@ -481,6 +481,12 @@ MODE_NAMES = {1: "Traction", 2: "Comfort", 4: "Sport", 5: "Sport+", 6: "DSC OFF"
 EDRIVE_NAMES = {0: "AUTO eDRIVE", 1: "MAX eDRIVE", 2: "SAVE BATTERY"}
 LANG_CODE = {18: "pl", 1: "de", 2: "en"}
 CC_TEXT = {code: text for _cat, items in CC_CATALOG for code, text in items}
+CC_GROUP = {code: cat for cat, items in CC_CATALOG for code, _text in items}
+
+# Check Control messages that light a warning lamp on the cluster. They are listed again on the
+# "Warning lamps" page, in the same order as the catalog (= the library order).
+LAMP_CODES = {34, 39, 212, 42, 215, 36, 24, 71, 35, 70, 149, 77, 181, 213}
+LAMP_LIST = [(code, text) for _cat, items in CC_CATALOG for code, text in items if code in LAMP_CODES]
 
 
 # ======================================================================================
@@ -881,6 +887,27 @@ I18N: dict[str, tuple[str, str]] = {
         "Alle Warnungen, die das Kombi kennt, gruppiert wie im Auto. Suche nach Name oder Code oder zeige nur "
         "die aktiven."),
     "Clear all": ("Wyczyść wszystkie", "Alle löschen"),
+    "Expand all": ("Rozwiń wszystkie", "Alle aufklappen"),
+    "Collapse all": ("Zwiń wszystkie", "Alle zuklappen"),
+    "red — stop / critical": ("czerwony — zatrzymaj się / krytyczne", "rot — anhalten / kritisch"),
+    "yellow / orange — warning": ("żółty / pomarańczowy — ostrzeżenie", "gelb / orange — Warnung"),
+    "information": ("informacja", "Information"),
+    "Warning lamps": ("Kontrolki", "Warnleuchten"),
+    "The warning lamps of the cluster in one place. The switches are the same as on the Check Control and "
+    "Body pages, so both always show the same state.": (
+        "Wszystkie kontrolki zegarów w jednym miejscu. To te same przełączniki co na stronach Check Control "
+        "i Nadwozie, więc zawsze pokazują ten sam stan.",
+        "Alle Warnleuchten des Kombis an einem Ort. Es sind dieselben Schalter wie auf den Seiten "
+        "Check Control und Karosserie, beide zeigen also immer denselben Zustand."),
+    "Lamps switched by Check Control": ("Kontrolki włączane przez Check Control",
+                                        "Über Check Control geschaltete Leuchten"),
+    "same order as the catalog": ("kolejność jak w katalogu", "Reihenfolge wie im Katalog"),
+    "Each lamp is a Check Control message; most of them also show a text on the display.": (
+        "Każda kontrolka to komunikat Check Control; większość pokazuje też tekst na wyświetlaczu.",
+        "Jede Leuchte ist eine Check-Control-Meldung; die meisten zeigen auch einen Text im Display."),
+    "Lamps with their own function": ("Kontrolki z własną funkcją", "Leuchten mit eigener Funktion"),
+    "Lamps without a Check Control text.": ("Kontrolki bez tekstu Check Control.",
+                                            "Leuchten ohne Check-Control-Text."),
     "No warning matches the search.": ("Żadne ostrzeżenie nie pasuje do wyszukiwania.",
                                        "Keine Warnung passt zur Suche."),
     "No active warnings.": ("Brak aktywnych ostrzeżeń.", "Keine aktiven Warnungen."),
@@ -1564,13 +1591,17 @@ def columns(parent, n=2):
     return cols
 
 
-def toggle_row(parent, text, value, command, color=None, bg=None, tag=None, hint=None):
+def toggle_row(parent, text, value, command, color=None, bg=None, tag=None, hint=None, dot=None):
     bg = bg or parent["bg"]
     row = tk.Frame(parent, bg=bg)
     row.pack(fill="x", pady=1)
     tg = Toggle(row, value, command, color, bg)
     tg.pack(side="right", padx=6)
     widgets = [row]
+    if dot:                                        # severity dot (Check Control colour)
+        d = tk.Label(row, text="●", font=(F, 9), fg=dot, bg=bg)
+        d.pack(side="left", padx=(8, 0))
+        widgets.append(d)
     if tag:
         t = tk.Label(row, text=tag, font=(F, 8), fg=C["dim"], bg=bg)
         t.pack(side="right", padx=4)
@@ -2560,6 +2591,33 @@ def run_panel(link: SerialLink, initial_port: str | None) -> tk.Tk:
 
     # ================= WARNINGS =================
     nav_section("Warnings")
+    p_lamp = page("lamps", "Warnings", "Warning lamps", "●", "Warning lamps",
+                  "The warning lamps of the cluster in one place. The switches are the same as on the "
+                  "Check Control and Body pages, so both always show the same state.")
+    lamp_toggles: dict[int, Toggle] = {}
+    c = card(p_lamp, "Lamps switched by Check Control", "same order as the catalog",
+             desc="Each lamp is a Check Control message; most of them also show a text on the display.",
+             api="cluster.warnings.set(code, on);")
+    for code, text in LAMP_LIST:
+        lamp_toggles[code] = toggle_row(c, text, False, lambda v, c_=code: cc_set(c_, v), _cc_color(text),
+                                        tag=f"CC {code}", hint=CC_GROUP[code], dot=_cc_color(text))
+    c = card(p_lamp, "Lamps with their own function", desc="Lamps without a Check Control text.",
+             api="cluster.warnings.setTpmsLamp(on);  cluster.powertrain.setStartStopOff(on);")
+
+    def mirror(key, text, cmd, color, hint, tag=None):
+        """Second switch for W[key] on this page; both switches always show the same state."""
+        orig = W[key]
+        dup = toggle_row(c, text, orig.value, None, color, tag=tag, hint=hint, dot=color)
+        orig_set = orig.set
+
+        def set_both(value, notify=False):
+            orig_set(value, notify)
+            dup.set(value, notify=False)
+        orig.set = set_both
+        dup.command = lambda v: (send(f"{cmd} {int(v)}"), orig_set(v, notify=False))
+    mirror("tpms", "TPMS warning lamp", "tpms", C["amber"], "Doors & tyres", tag="CC 336")
+    mirror("aoff", "Auto start-stop OFF", "aoff", C["amber"], "eDrive & battery")
+    tk.Frame(p_lamp, bg=C["bg"], height=6).pack()
     p_cc = page("cc", "Warnings", "Check Control", "⚠", "Check Control messages",
                 "Every warning the cluster knows, grouped like in the car. Search by name or code, "
                 "or show only the active ones.")
@@ -2579,6 +2637,14 @@ def run_panel(link: SerialLink, initial_port: str | None) -> tk.Tk:
     FlatButton(topbar, "Clear all", lambda: send("ccoff"), "danger").pack(side="right")
     active_count = TVar("Active: {n}", n="—")
     tk.Label(topbar, textvariable=active_count, font=(F, 10, "bold"), fg=C["fg"], bg=C["bg"]).pack(side="right", padx=12)
+    bar2 = tk.Frame(p_cc, bg=C["bg"])
+    bar2.pack(fill="x", padx=20, pady=(0, 10))
+    for col, txt in ((C["red"], "red — stop / critical"), (C["amber"], "yellow / orange — warning"),
+                     (C["accent"], "information")):
+        tk.Label(bar2, text="●", font=(F, 10), fg=col, bg=C["bg"]).pack(side="left", padx=(0, 4))
+        tk.Label(bar2, text=txt, font=(F, 9), fg=C["muted"], bg=C["bg"]).pack(side="left", padx=(0, 16))
+    FlatButton(bar2, "Collapse all", lambda: [sec["set_open"](False) for sec in sections]).pack(side="right")
+    FlatButton(bar2, "Expand all", lambda: [sec["set_open"](True) for sec in sections]).pack(side="right", padx=6)
     cat_toggles: dict[int, Toggle] = {}
     sections: list[dict] = []
     no_match = tk.Label(p_cc, text="No warning matches the search.", font=(F, 10), fg=C["muted"], bg=C["bg"])
@@ -2619,8 +2685,9 @@ def run_panel(link: SerialLink, initial_port: str | None) -> tk.Tk:
             w.bind("<Leave>", lambda _e: [x.configure(bg=C["card"]) for x in (hdr, chev, name)])
         for code, text in items:
             tg = toggle_row(bodyf, text, False,
-                            lambda v, c_=code: send(f"cc {c_} {int(v)}"),
-                            _cc_color(text), tag=f"CC {code}")
+                            lambda v, c_=code: cc_set(c_, v),
+                            _cc_color(text), tag=f"CC {code}",
+                            dot=_cc_color(text))
             cat_toggles[code] = tg
             sec["rows"].append((code, text, tg.master))
         sections.append(sec)
@@ -2751,6 +2818,8 @@ def run_panel(link: SerialLink, initial_port: str | None) -> tk.Tk:
         for code, widget in cat_toggles.items():
             widget.set(code in state["cclist"], notify=False)
         for code, widget in car_toggles.items():
+            widget.set(code in state["cclist"], notify=False)
+        for code, widget in lamp_toggles.items():
             widget.set(code in state["cclist"], notify=False)
         car.update_state(cc=state["cclist"])
         update_counts()

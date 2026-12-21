@@ -1,5 +1,5 @@
 =====================================================================================
- BMW F30 6WA - CAN Cluster Bench, library 1.7.0
+ BMW F30 6WA - CAN Cluster Bench, library 1.8.0
  ALL CAN FRAMES AND LIBRARY FUNCTIONS
 =====================================================================================
 
@@ -91,7 +91,7 @@ No  ID     DLC  CRC/XOR      What it is
 19  0x368   8   no           frame required by the cluster (constant)
 20  0x369   5   yes / 0xC5   RDC/TPMS (constant, does not drive the lamp)
 21  0x3F9   8   yes / 0xF1   drivetrain data 2 (engine running, temperatures)
-22  0x2C4   8   yes / 0xB2   injected-fuel counter + temperature
+22  0x2C4   8   yes / 0xB2   injected-fuel counter
                              (the cluster does not check this CRC)
 23  0x36F   5   yes / 0x17   parking brake
 24  0x2BB   5   yes / 0xDE   distance counter
@@ -111,9 +111,16 @@ Details:
 
 3) 0x349 FUEL - DLC 5, no CRC
    B0 0x00   B1 RAW left chamber   B2 0x00   B3 RAW right chamber   B4 0x00
-   RAW: lower value = more fuel. "correction" map (default): 0 % -> 37,
-   30 % -> 17, 100 % -> 3. "stock" map: 0 % -> 37, 50 % -> 18, 100 % -> 4.
-   The cluster damps the fuel needle heavily; for a fast change use an ignition cycle.
+   RAW: lower value = more fuel, valid range 4 (full) .. 37 (empty). Values outside
+   this range can freeze the needle.
+   "stock" map (CarCluster, default since 1.8.0): 0 % -> 37, 50 % -> 18, 100 % -> 4.
+   "correction" map: 0 % -> 37, 30 % -> 17, 100 % -> 4.
+   The cluster damps the fuel needle heavily (about 20-30 s at standstill, much slower
+   while driving); for a fast change use an ignition cycle.
+   After power-on the cluster ignores level changes until it has seen several of them,
+   so the startup sequence toggles 0x349 between empty and full (section 8).
+   The cluster does not show 0x349 directly: it combines it with the fuel it thinks
+   was used (0x2C4 counter x distance) into its own estimate, see 0x330 in section 6.
 
 4) 0x5C0 CLEARING CC 586 / 585 - same as 0x5C0 in section 4.6 (state 0x28 = off)
    Only when warnings.setClearCode586(true) (on by default). The 330e cluster raises
@@ -232,11 +239,17 @@ Details:
       -> from how fast it grows and from the road speed (0x1A1) the cluster works out the
       INSTANT FUEL CONSUMPTION (small l/100km needle on the rev counter). The 0x2BB
       distance has no effect.
-      The library adds 1 to the counter every 708923 units of
-      (consumption in 0.1 l/100km) * (km/h) * (ms),
-      i.e. ul/s = l/100km * 10 * km/h / 3.6, multiplied by 1.3
-      (correction measured on the bench; without it the needle shows ~75 %).
-   B2 temperature from setCoolantTemperature
+      Bench fit (1.8.0): the needle shows about (0.62 * flow - 1.0 l/h) / v_eff, where
+      flow = fuel rate of the counter in l/h (256 ul per step x 1.3) and v_eff = 22 km/h up to
+      15 km/h, rising linearly to the real speed at 30 km/h, the real speed above.
+      Below about 8 km/h the cluster shows 0.
+      The library therefore sends
+        (consumption * v_eff + 1.0 l/h) / 0.62
+      and adds 1 to the counter every 439532 units of
+        (consumption in 0.1 l/100km * v_eff in km/h + 1000) * (ms),
+      only while consumption > 0 and speed > 0 (otherwise the counter stands still).
+      The counter is also "used fuel" for the cluster's own fuel estimate (0x330).
+   B2 0xFF (1.7.0 sent the coolant temperature here; no visible difference)
    B3 0x64   B4 0x64   B5 0x64   B6 0x01   B7 0xF1
    The gauge scale ends at 20 l/100km - higher values put the needle at the end of the scale.
 
@@ -339,6 +352,11 @@ Details:
 0x2F8  cluster clock: B0 hour, B1 minute, B2 second, B3 day, B4 = (month << 4) | 0x0F,
        B5 year low byte, B6 year high byte, B7 flags -> clock.hour() ... clock.year().
 0x686  diagnostic responses (clock write, section 5).
+0x330  the cluster's own fuel estimate (since 1.8.0), about every 0.5-1 s:
+       B3 fuel in litres (330e full tank = 41), B4-B5 follow the 0x349 level,
+       B6-B7 range in km x 16 (little endian)
+       -> fuel.clusterLitres(), fuel.clusterRangeKm(), fuel.clusterDataValid().
+       Read always (not only with service.monitorRx).
 
 
 -------------------------------------------------------------------------------------
@@ -390,7 +408,7 @@ LIGHTS
   lights.setHighBeamAssistant(on)         0x36A B0 bit1
 
 GAUGES
-  gauges.setCoolantTemperature(C)         0x3F9 B5 and 0x2C4 B2
+  gauges.setCoolantTemperature(C)         0x3F9 B5
   gauges.setLanguage(l)                   0x291 B0
 
 FUEL
@@ -398,6 +416,7 @@ FUEL
   fuel.setRaw(left, right)                0x349 B1, B3 without the map
   fuel.quickUpdate()                      speed 0 + ignition.cycle(3000) (section 8)
   fuel.setAutoIgnitionCycle(on)           quickUpdate() after every level change
+  fuel.clusterLitres() / clusterRangeKm() received 0x330 (section 6)
 
 WARNINGS (Check Control)
   warnings.set(code, on)                  0x5C0 (section 4.6), codes 0..1023
@@ -434,7 +453,10 @@ GAUGE STARTUP (clusterStart)
   t = 0          all frames, speed 0, RPM 0, ignition ON
   t = 2 s        (setBootDelay) speed 260 km/h, RPM 7000 - needles at maximum
   t = 4 s        speed 0, RPM 0
-  t = 6 s        done, startupReady() = true (the Serial Bridge prints READY)
+  t = 6 s        fuel start-up: 0x349 = empty, full, empty, full ... (8 steps x 1 s,
+                 raw values from the active map), unlocks the fuel gauge
+  t = 14 s       0x349 = fuel.percent() again; done, startupReady() = true
+                 (the Serial Bridge prints READY)
 
 IGNITION CYCLE (ignition.cycle(ms))
   0x12F B2 = 0x08 for ms, then 0x8A again. All other frames keep going.

@@ -336,11 +336,19 @@ public:
     uint8_t rawLeft() const { return rawL_; }
     uint8_t rawRight() const { return rawR_; }
     static uint8_t mapPercent(uint8_t pct, FuelMap m);
+    // The cluster's own fuel estimate, read from its 0x330 broadcast (sent every few seconds).
+    // It fuses the 0x349 level with the 0x2C4 consumption counter, so it can differ from percent().
+    bool clusterDataValid() const { return clusterValid_; }
+    uint8_t clusterLitres() const { return clusterLitres_; }     // 0x330 byte 3
+    uint16_t clusterRangeKm() const { return clusterRange16_ >> 4; } // 0x330 bytes 6-7 / 16
   private:
     friend class BMWF30Bench;
     BMWF30Bench *o_;
+    bool clusterValid_ = false;
+    uint8_t clusterLitres_ = 0;
+    uint16_t clusterRange16_ = 0;
     uint8_t pct_ = 100;
-    FuelMap map_ = FUEL_MAP_CORRECTION;
+    FuelMap map_ = FUEL_MAP_STOCK;
     bool rawMode_ = false;
     uint8_t rawL_ = 18, rawR_ = 18;
     bool autoIgnitionCycle_ = false;
@@ -821,9 +829,12 @@ private:
   bool fastEnabled_ = true, slowEnabled_ = true;
 
   enum GaugePhase : uint8_t {
-    GAUGE_IDLE, GAUGE_BOOT_WAIT, GAUGE_PEAK_HOLD, GAUGE_ZERO_HOLD
+    GAUGE_IDLE, GAUGE_BOOT_WAIT, GAUGE_PEAK_HOLD, GAUGE_ZERO_HOLD, GAUGE_FUEL_PRIME
   };
   GaugePhase gaugePhase_ = GAUGE_IDLE;
+  static const uint8_t FUEL_PRIME_STEPS = 8;        // startup fuel prime: 0,100,0,100... (4 cycles)
+  static const uint16_t FUEL_PRIME_STEP_MS = 1000;
+  uint8_t fuelPrimeStep_ = 0;
   uint16_t gaugeSweepMs_ = 100;
   uint32_t bootDelayMs_ = 2000;
   unsigned long gaugeNext_ = 0;
